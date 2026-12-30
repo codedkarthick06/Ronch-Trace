@@ -1276,7 +1276,14 @@ function startCloud(){
         + ". Set it aside and tell the supervisor.");
   });
 
-  T.start().catch(function(e){ cloudFail("the shared records", e); });
+  T.start().catch(function(e){
+    if(e.code === "signed-out"){
+      /* The browser dropped the sign-in cookie, as it does inside a preview frame. */
+      el("loginErr").textContent = "This window cannot stay signed in. Open the site in its own browser tab.";
+      return;
+    }
+    cloudFail("the shared records", e);
+  });
 }
 function metaDoc(){
   return {minAgeingMinutes:db.settings.minAgeingMinutes, boxQuantity:db.settings.boxQuantity,
@@ -1484,7 +1491,7 @@ function hhmm(iso){ return iso ? new Date(iso).toLocaleTimeString([], {hour:"2-d
 /* Stamped at build time. The station PCs keep this page open all day, so the
    app asks the server now and then whether a newer build has been published
    rather than relying on anyone remembering to reload after a deploy. */
-var BUILD_ID = "2026-12-31-1000";
+var BUILD_ID = "2026-12-31-1100";
 var UPDATE_SEEN = false, UPDATE_CHECKED = 0;
 
 function checkForUpdate(){
