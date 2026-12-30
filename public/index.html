@@ -365,10 +365,11 @@
       <p class="muted" style="font-size:13px;margin:0 0 16px">
         Serial numbers are allocated here and never repeat. Every batch is recorded below.</p>
 
+      <div id="qrPick" style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end;margin-bottom:14px"></div>
       <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end">
         <label style="color:var(--dim);font-size:13px">Part code<br>
-          <input id="qrPart" class="small" style="width:170px;font-family:var(--mono)"
-                 placeholder="DB-17-IG-514" oninput="qrPreview()"></label>
+          <input id="qrPart" class="small" style="width:190px;font-family:var(--mono)"
+                 placeholder="DB-17-IG-514" oninput="qrPickSync();qrPreview()"></label>
         <label style="color:var(--dim);font-size:13px">Quantity<br>
           <input id="qrQty" class="small" type="number" min="1" max="20000" value="2500"
                  style="width:110px" oninput="qrPreview()"></label>
@@ -895,7 +896,7 @@ function woByNo(no){ return CRM_WOS.filter(function(w){ return w.no === no; })[0
    version, wattage, output current. Customer, warranty, wire and housing may
    differ inside one WO, because a WO clubs several customers' orders. */
 function modelKey(part){
-  return part && part.length === 9
+  return isPart(part)
     ? part.charAt(0) + part.charAt(2) + part.charAt(3) + part.charAt(4) + part.charAt(5) : "";
 }
 function woSend(wo, day, add, extra){
@@ -1384,7 +1385,7 @@ function clearReportLoad(){
    If your labels are the other way round, swap these two values and
    nothing else needs to change.
 
-   Expected shape:  <prefix>-<9 character part code>-<6 digit number>
+   Expected shape:  <prefix>-<9 character part code>[deviation A-E]-<6 digit number>
    Example board:      B-DB17IG514-000001
    Example enclosure:  E-DB17IG514-000001
 ------------------------------------------------------------------------- */
@@ -1418,7 +1419,7 @@ var CODE_MASTER = [
                                                        "7":"V7", "8":"V8", "9":"V9"}},
   {pos:5, name:"Input power",    cls:"Model",     map:{A:"9 W", B:"18 W", C:"24 W", D:"35/36 W", E:"50 W",
                                                        F:"60 W", G:"75 W", H:"80 W", I:"100 W", J:"120 W",
-                                                       K:"125 W", L:"135 W", M:"150 W"}},
+                                                       K:"125 W", L:"135 W", M:"150 W", N:"15 W"}},
   {pos:6, name:"Output current", cls:"Model",     map:{A:"200 mA", B:"350 mA", C:"400 mA", D:"450 mA",
                                                        E:"480 mA", F:"600 mA", G:"700 mA", H:"1050 mA",
                                                        I:"2000 mA"}},
@@ -1426,25 +1427,34 @@ var CODE_MASTER = [
   {pos:8, name:"Cable / wire",   cls:"Sub BOM",   map:{"1":"Wire", "2":"Cable"}},
   {pos:9, name:"Housing",        cls:"Sub BOM",   map:{"1":"PC", "2":"C2", "3":"C4", "4":"C7", "5":"C8", "6":"C9"}}
 ];
-var PART_FIELDS = CODE_MASTER.map(function(f){ return f.name.toLowerCase(); });
+/* Position 10 is optional: a letter only when the driver is built to a
+   deviation (DA-11-CC-511-A). Without it the driver is standard, so every
+   9 character code already printed stays valid. */
+var DEVIATION = {pos:10, name:"Deviation", cls:"Attribute", map:{A:"Deviation A", B:"Deviation B", C:"Deviation C",
+                                                              D:"Deviation D", E:"Deviation E"}};
+var PART_FIELDS = CODE_MASTER.concat(DEVIATION).map(function(f){ return f.name.toLowerCase(); });
+function isPart(part){ return /^[A-Z0-9]{9}[A-E]?$/.test(part || ""); }
+function basePart(part){ return String(part || "").slice(0, 9); }
+function deviationOf(part){ return isPart(part) ? part.charAt(9) : ""; }
 
 /* Human-readable form: DA11CC511 -> DA-11-CC-511 */
 function prettyPart(part){
-  if(!part || part.length !== 9) return part || "";
-  return part.slice(0,2) + "-" + part.slice(2,4) + "-" + part.slice(4,6) + "-" + part.slice(6,9);
+  if(!isPart(part)) return part || "";
+  return part.slice(0,2) + "-" + part.slice(2,4) + "-" + part.slice(4,6) + "-" + part.slice(6,9)
+    + (deviationOf(part) ? "-" + deviationOf(part) : "");
 }
 /* Short description used on screen: "Bajaj 100 W 700 mA V7 C7" */
 function variantShort(part){
-  if(!part || part.length !== 9) return "";
+  if(!isPart(part)) return "";
   var g = function(i){ var f = CODE_MASTER[i]; return f.map[part.charAt(i)] || "?"; };
-  return [g(1), g(4), g(5), g(3), g(8)].join(" · ");
+  return [g(1), g(4), g(5), g(3), g(8)].concat(deviationOf(part) ? DEVIATION.map[deviationOf(part)] : []).join(" · ");
 }
 function describeVariant(part){
-  if(!part || part === "UNKNOWN" || part.length !== 9) return [];
+  if(!part || part === "UNKNOWN" || !isPart(part)) return [];
   return CODE_MASTER.map(function(f, i){
     var ch = part.charAt(i);
     return [f.name, ch, f.map[ch] || "not in the code master"];
-  });
+  }).concat(deviationOf(part) ? [[DEVIATION.name, deviationOf(part), DEVIATION.map[deviationOf(part)]]] : []);
 }
 
 
@@ -1491,7 +1501,7 @@ function hhmm(iso){ return iso ? new Date(iso).toLocaleTimeString([], {hour:"2-d
 /* Stamped at build time. The station PCs keep this page open all day, so the
    app asks the server now and then whether a newer build has been published
    rather than relying on anyone remembering to reload after a deploy. */
-var BUILD_ID = "2026-12-31-1100";
+var BUILD_ID = "2026-12-31-1200";
 var UPDATE_SEEN = false, UPDATE_CHECKED = 0;
 
 function checkForUpdate(){
@@ -1639,8 +1649,10 @@ function classify(code){
   var kind = first === BOARD_PREFIX ? "board" : first === ENCLOSURE_PREFIX ? "enclosure" : null;
   if(!kind) return {kind:"unknown", serial:s};
 
-  var body = s.slice(1), partCode = body.slice(0, 9), runNo = body.slice(9);
-  var wellFormed = /^[A-Z0-9]{9}$/.test(partCode) && /^[0-9]{6}$/.test(runNo);
+  // Serials are always digits, so a letter A-E in tenth place is a deviation.
+  var len = /^[A-Z0-9]{9}[A-E]/.test(s.slice(1)) ? 10 : 9;
+  var body = s.slice(1), partCode = body.slice(0, len), runNo = body.slice(len);
+  var wellFormed = isPart(partCode) && /^[0-9]{6}$/.test(runNo);
 
   return {
     kind: kind,
@@ -1660,7 +1672,7 @@ var TONES = {
 };
 function variantLine(serial){
   var c = classify(serial || "");
-  if(!c.partCode || c.partCode.length !== 9) return "";
+  if(!isPart(c.partCode)) return "";
   var txt = variantShort(c.partCode);
   return prettyPart(c.partCode) + (txt ? "   " + txt : "");
 }
@@ -1964,7 +1976,7 @@ function completePair(board, enc){
   }
   if(REQUIRE_MATCHING_PART_CODE && b.partCode !== e.partCode){
     var diff = [];
-    for(var i = 0; i < 9; i++) if(b.partCode.charAt(i) !== e.partCode.charAt(i)) diff.push(PART_FIELDS[i]);
+    for(var i = 0; i < 10; i++) if(b.partCode.charAt(i) !== e.partCode.charAt(i)) diff.push(PART_FIELDS[i]);
     return failPair("Part codes do not match",
       "Board " + b.partCode + " · enclosure " + e.partCode
       + (diff.length ? " — differs on " + diff.join(", ") : "") + ". Wrong housing for this board.");
@@ -1992,8 +2004,11 @@ function resolveEnc(serial){
 /* Required ageing time, per variant, falling back to the global default.
    Different models need different soak times, so this is keyed on part code. */
 function ageingMinsFor(part){
-  if(part && db.ageingMins && db.ageingMins[part] !== undefined && db.ageingMins[part] !== null)
-    return Number(db.ageingMins[part]);
+  // A deviation uses the standard driver's time until it is given its own.
+  var keys = part ? [part, basePart(part)] : [];
+  for(var i = 0; i < keys.length; i++)
+    if(db.ageingMins && db.ageingMins[keys[i]] !== undefined && db.ageingMins[keys[i]] !== null)
+      return Number(db.ageingMins[keys[i]]);
   return Number(db.settings.minAgeingMinutes) || 0;
 }
 function ageingMinsForUnit(u){ return ageingMinsFor(u ? variantOf(u) : null); }
@@ -2212,7 +2227,7 @@ function clearAgeingMins(){
   if(!AGE_PART) return notify("wait","Nothing to clear","This is already the default time.");
   setAgeingMins(AGE_PART, "");
   renderAgeRow();
-  notify("ok","Back to the default", prettyPart(AGE_PART) + " now uses " + db.settings.minAgeingMinutes + " min");
+  notify("ok","Back to the default", prettyPart(AGE_PART) + " now uses " + ageingMinsFor(AGE_PART) + " min");
 }
 
 function renderAgeRow(){
@@ -2226,7 +2241,8 @@ function renderAgeRow(){
   if(document.activeElement !== el("ageMins"))
     el("ageMins").value = AGE_PART ? ageingMinsFor(AGE_PART) : db.settings.minAgeingMinutes;
   el("ageScope").textContent = AGE_PART
-    ? (prettyPart(AGE_PART) + (own ? "" : "  (using the default)"))
+    ? (prettyPart(AGE_PART) + (own ? "" : deviationOf(AGE_PART) && db.ageingMins[basePart(AGE_PART)] !== undefined
+        ? "  (using the standard driver's time)" : "  (using the default)"))
     : "default for every variant";
   el("ageClearBtn").style.display = (AGE_PART && own) ? "" : "none";
 
@@ -2972,7 +2988,7 @@ function packedWhen(r){
 /* The three fields the packing list is read by: who it is for, how big it is,
    and which revision. Letters come straight from the scanned code. */
 function partField(part, idx){
-  if(!part || part.length !== 9) return "";
+  if(!isPart(part)) return "";
   var f = CODE_MASTER[idx], ch = part.charAt(idx);
   return (f.map[ch] || "?") + "  (" + ch + ")";
 }
@@ -3446,7 +3462,9 @@ var PARAM_LIST = DTM_PARAMS;
 
 function limitsFor(part, st){
   st = st || (station && station.key);
-  return (db.limits && db.limits[part] && db.limits[part][st]) || null;
+  // A deviation is judged by the standard driver's limits until it has its own.
+  var L = db.limits || {}, b = basePart(part);
+  return (L[part] && L[part][st]) || (deviationOf(part) && L[b] && L[b][st]) || null;
 }
 
 /* Older saves stored limits as db.limits[part][CODE]; move them under PCBA. */
@@ -3540,7 +3558,7 @@ function importLimitsCsv(text){
     var f = line.split(/[,;\t]/).map(function(x){ return x.trim().replace(/^"|"$/g, ""); });
     if(f.length < 4){ skipped++; return; }
     var part = f[0].toUpperCase(), st = f[1].toUpperCase(), code = f[2].toUpperCase();
-    if(part === "PART_CODE" || !/^[A-Z0-9]{9}$/.test(part)){ skipped++; return; }
+    if(part === "PART_CODE" || !isPart(part)){ skipped++; return; }
     if(LIMIT_STATIONS.indexOf(st) < 0){ skipped++; return; }
     var ok = paramsFor(st).some(function(pm){ return pm.code === code; });
     if(!ok){ skipped++; return; }
@@ -3883,7 +3901,7 @@ function splitCode(code){
    width allows; if the label is too short for two lines at that size, the
    height wins and the text comes out narrower than the QR. */
 function codeLongest(){
-  var sample = BOARD_PREFIX + "-" + "ABCDEFGHI" + "-" + "000000";
+  var sample = BOARD_PREFIX + "-" + "ABCDEFGHIA" + "-" + "000000";
   var parts = splitCode(sample);
   return Math.max(parts[0].length, parts[1].length);
 }
@@ -4171,10 +4189,33 @@ function qrVariant(){
   return v;
 }
 
+/* Drop-downs that build the part code, so nobody has to type it. A code typed
+   or pasted into the box sets the drop-downs in turn. */
+function qrPickBuild(){
+  if(el("qrPick").children.length) return;
+  el("qrPick").innerHTML = CODE_MASTER.concat(DEVIATION).map(function(f, i){
+    return '<label style="color:var(--dim);font-size:13px">' + f.name + '<br>'
+      + '<select id="qrPick' + i + '" class="small" style="width:150px" onchange="qrPicked()">'
+      + '<option value="">' + (i === 9 ? "None (standard)" : "Choose…") + '</option>'
+      + Object.keys(f.map).map(function(k){ return '<option value="' + k + '">' + f.map[k] + ' (' + k + ')</option>'; }).join("")
+      + '</select></label>';
+  }).join("");
+}
+function qrPicked(){
+  var v = PART_FIELDS.map(function(x, i){ return el("qrPick" + i).value; });
+  el("qrPart").value = v.slice(0, 9).every(Boolean) ? prettyPart(v.join("")) : "";
+  qrPreview();
+}
+function qrPickSync(){
+  qrPickBuild();
+  var part = qrVariant();
+  if(isPart(part)) PART_FIELDS.forEach(function(x, i){ el("qrPick" + i).value = part.charAt(i); });
+}
+
 function qrPreview(){
   var part = qrVariant(), box = el("qrInfo");
-  if(part.length !== 9){
-    box.innerHTML = '<span class="muted">Enter the 9 character part code, with or without hyphens.</span>';
+  if(!isPart(part)){
+    box.innerHTML = '<span class="muted">Choose from every drop-down, or enter the part code: 9 characters, plus A to E for a deviation.</span>';
     return;
   }
   var bad = [];
@@ -4194,7 +4235,7 @@ function qrPreview(){
 
 function qrGenerate(){
   var part = qrVariant(), qty = parseInt(el("qrQty").value, 10) || 0;
-  if(part.length !== 9) return notify("wait","Part code needed","Enter the 9 character code.");
+  if(!isPart(part)) return notify("wait","Part code needed","Choose from every drop-down, or enter the part code.");
   var bad = CODE_MASTER.some(function(f, i){ return !f.map[part.charAt(i)]; });
   if(bad) return notify("wait","Code not valid","One or more characters are not in the code master.");
   if(qty < 1 || qty > 20000) return notify("wait","Check the quantity","Between 1 and 20000 per batch.");
@@ -4252,6 +4293,7 @@ function qrVerify(){
 }
 
 function renderQr(){
+  qrPickSync();
   qrPreview();
   renderQrSizes();
   var reg = db.batches.slice(0, 15).map(function(b){
@@ -4377,8 +4419,8 @@ function toggleLimits(){
 }
 function addLimitVariant(){
   var v = (el("limNew").value || "").trim().toUpperCase();
-  if(!/^[A-Z0-9]{9}$/.test(v))
-    return notify("wait","Not a part code","A part code is 9 letters or digits, for example DC11EF313.");
+  if(!isPart(v))
+    return notify("wait","Not a part code","A part code is 9 letters or digits, for example DC11EF313, plus A to E for a deviation.");
   if(!db.limits[v]) db.limits[v] = {};
   save(); el("limNew").value = "";
   renderLimits(true, v);
@@ -4462,7 +4504,12 @@ function renderLimits(rebuild, pick){
       + '</tr></thead><tbody>' + rowsHtml + '</tbody></table>'
       + '<div class="muted" style="font-size:12px;margin-top:10px">'
       + 'Blank means that bound is not checked. A parameter with both blank is ignored entirely. '
-      + 'A variant with no limits falls back to the operator deciding.</div>'
+      + 'A variant with no limits falls back to the operator deciding.'
+      + (deviationOf(part) ? '<br>' + (Object.keys(L).length
+          ? 'This deviation is judged only by the limits above, not by the standard driver\'s.'
+          : 'This deviation has no limits of its own here, so the standard driver\'s (' + prettyPart(basePart(part))
+            + ') are used. Entering any limit replaces them all: use Copy from to start with the standard ones.') : '')
+      + '</div>'
     : '<div class="muted" style="padding:20px 0">Add a part code to start entering limits.</div>';
 }
 function saveLimitRow(code){
@@ -4809,7 +4856,7 @@ function unitStageTimes(u, k){
   return t;
 }
 function unitMatchesFilters(u){
-  var part = variantOf(u), c = function(i){ return part.length === 9 ? part.charAt(i) : ""; };
+  var part = variantOf(u), c = function(i){ return isPart(part) ? part.charAt(i) : ""; };
   if(fv("fCust") && c(1) !== fv("fCust")) return false;
   if(fv("fVer")  && c(3) !== fv("fVer"))  return false;
   if(fv("fWatt") && c(4) !== fv("fWatt")) return false;
@@ -5151,7 +5198,7 @@ function tzLabel(){
 }
 /* The CRM-side model name, taken from the part code: position 5 -> "50 W" -> "50W". */
 function modelOf(part){
-  if(!part || part.length !== 9) return "";
+  if(!isPart(part)) return "";
   var d = CODE_MASTER[4].map[part.charAt(4)];
   return d ? d.replace(/\s+/g, "") : "";
 }
@@ -5231,7 +5278,7 @@ function scopeLabel(units){
   var per = "";
   if(list.length === 1){
     var p = list[0];
-    var cust = (p.length === 9 && CODE_MASTER[1].map[p.charAt(1)]) || "";
+    var cust = (isPart(p) && CODE_MASTER[1].map[p.charAt(1)]) || "";
     return "Variant: " + p + (cust ? "   |   Customer: " + cust : "") + per;
   }
   return "Variants: " + list.length + "   (" + list.join(", ") + ")" + per;

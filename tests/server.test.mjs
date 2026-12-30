@@ -61,6 +61,9 @@ test("a repeated save is applied once", async () => {
 test("serials never overlap", async () => {
   const rs = await Promise.all(Array.from({ length: 12 }, () => b("serials", { part: "DC11EF313", qty: 5 })));
   assert.deepEqual(rs.map((r) => r.from).sort((x, y) => x - y), Array.from({ length: 12 }, (_, i) => i * 5 + 1));
+  // A deviation (tenth letter A-E) is its own part code with its own numbers.
+  assert.equal((await b("serials", { part: "DC11EF313A", qty: 5 })).from, 1);
+  for (const part of ["DC11EF313F", "DC11EF3131", "DC11EF313AB"]) assert.notEqual((await b("serials", { part, qty: 5 })).status, undefined);
 });
 test("nobody misses a change while many PCs save, and paging works", async () => {
   let since = (await a("sync?since=0")).rev, done = false; const seen = new Set();

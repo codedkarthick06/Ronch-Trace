@@ -206,7 +206,7 @@ async function route(req, db, env) {
   if (path === "serials" && post) {
     if (user === "quality") throw new UserError("The quality login cannot create QR codes.", 403, "permission-denied");
     const part = String(d.part ?? ""), qty = num(d.qty);
-    if (!/^[A-Z0-9]{9}$/.test(part) || qty < 1 || qty > 20000) throw new UserError("Check the part code and quantity.");
+    if (!/^[A-Z0-9]{9}[A-E]?$/.test(part) || qty < 1 || qty > 20000) throw new UserError("Check the part code and quantity.");
     return json(await db.tx(async (t) => {
       const [r] = await t(`select data from docs where col='meta' and id='serials'`);
       const last = r?.data?.last || {}, from = (last[part] || 0) + 1, to = from + qty - 1;
