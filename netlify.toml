@@ -1,3 +1,7 @@
-# Static site: no build step.
+# The site is public/ (no build step). The database tables come from
+# netlify/database/migrations, applied by Netlify on each deploy.
 [build]
-  publish = "."
+  publish = "public"
+  functions = "netlify/functions"
+[build.environment]
+  NODE_VERSION = "22"

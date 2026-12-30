@@ -7,7 +7,8 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icons/icon-192.png">
 <meta name="theme-color" content="#10151A">
-<script src="firebase-config.js"></script>
+<script src="app-config.js"></script>
+<script src="cloud.js"></script>
 <style>
   :root{
     --base:#10151A; --panel:#19212A; --panel2:#212B36; --line:#2E3B47;
@@ -249,8 +250,7 @@
     </div>
     <label style="color:var(--dim);font-size:13px;display:block;margin-bottom:6px">Department</label>
     <select id="loginUser" class="small" style="width:100%;font-size:16px;padding:11px 12px"
-            onchange="showLoginEmail()" onkeydown="if(event.key==='Enter'){event.preventDefault();doSignIn();}"></select>
-    <div id="loginEmail" class="mono" style="color:var(--faint);font-size:12px;margin-top:6px"></div>
+            onkeydown="if(event.key==='Enter'){event.preventDefault();doSignIn();}"></select>
     <label style="color:var(--dim);font-size:13px;display:block;margin:16px 0 6px">Password</label>
     <input id="loginPass" type="password" style="font-size:18px;padding:13px 14px" autocomplete="current-password"
            onkeydown="if(event.key==='Enter'){event.preventDefault();doSignIn();}">
@@ -261,6 +261,25 @@
       This signs the computer in, not the operator. Operators still scan their badge
       at the station. Sign out at the end of the day on a shared PC.
     </div>
+  </div>
+</div>
+
+<div id="cloudSetup" class="center hide">
+  <div class="wrap" style="max-width:460px">
+    <div style="font-size:26px;font-weight:700;color:var(--ok)">Set up Ronch Trace</div>
+    <p class="muted" style="font-size:14px;line-height:1.6">Do this once. Choose a password for each login, at least
+      8 characters. Write them down: nobody can look them up later.</p>
+    <label style="color:var(--dim);font-size:13px;display:block;margin:14px 0 6px">Setup code</label>
+    <input id="setupCode" autocomplete="off" style="font-size:18px;padding:11px 13px">
+    <label style="color:var(--dim);font-size:13px;display:block;margin:14px 0 6px">Password for production (station PCs)</label>
+    <input id="setup_production" type="password" autocomplete="new-password" style="font-size:18px;padding:11px 13px">
+    <label style="color:var(--dim);font-size:13px;display:block;margin:14px 0 6px">Password for quality</label>
+    <input id="setup_quality" type="password" autocomplete="new-password" style="font-size:18px;padding:11px 13px">
+    <label style="color:var(--dim);font-size:13px;display:block;margin:14px 0 6px">Password for admin</label>
+    <input id="setup_admin" type="password" autocomplete="new-password" style="font-size:18px;padding:11px 13px">
+    <button class="bigbtn" style="justify-content:center;margin-top:18px;color:var(--ok);border-color:var(--ok)"
+            onclick="doSetup()">Save and start</button>
+    <div id="setupErr" style="margin-top:14px;color:var(--bad);font-size:14px"></div>
   </div>
 </div>
 
@@ -460,11 +479,11 @@
 
     <div id="pwPanel" class="hide" style="margin-top:16px;padding:18px;background:var(--panel);
          border:1px solid var(--line);border-radius:10px;max-width:520px">
-      <h3 style="margin:0 0 4px">Change this department's password</h3>
+      <h3 style="margin:0 0 4px">Change a password</h3>
       <p class="muted" style="font-size:13px;margin:0 0 16px">
-        Changes the password for <span class="mono" id="pwWho"></span>, for everyone who uses it.
+        Changes the password for <select id="pwWho" class="small"></select>, for everyone who uses it.
         Tell the other stations before you change it.</p>
-      <label style="color:var(--dim);font-size:13px;display:block;margin-bottom:5px">Current password</label>
+      <label style="color:var(--dim);font-size:13px;display:block;margin-bottom:5px">Your current password</label>
       <input id="pwOld" type="password" style="font-size:16px;padding:11px 12px" autocomplete="current-password">
       <label style="color:var(--dim);font-size:13px;display:block;margin:14px 0 5px">New password</label>
       <input id="pwNew" type="password" style="font-size:16px;padding:11px 12px" autocomplete="new-password">
@@ -814,7 +833,7 @@ var qrcode=function(){function i(t,r){function a(t,r){g=function(t){for(var r=ne
 "use strict";
 
 /* Offline shell: caches the page itself so a station can reload with the
-   network down. Firebase data is never cached here; Firestore does its own. */
+   network down. Shared records are never cached there; cloud.js keeps its own copy. */
 if("serviceWorker" in navigator && /^https?:$/.test(location.protocol)){
   window.addEventListener("load", function(){
     navigator.serviceWorker.register("sw.js").catch(function(){ /* bench keeps working */ });
@@ -823,22 +842,21 @@ if("serviceWorker" in navigator && /^https?:$/.test(location.protocol)){
 
 var KEY = "ronch-trace-local-v1";
 
-/* ===================== SHARED DATABASE (Firebase) =====================
-   Every station PC runs this same page and shares one Firestore database,
+/* ===================== SHARED DATABASE (Netlify) =====================
+   Every station PC runs this same page and shares one database on Netlify,
    so a gate at hi-pot can see what happened at PCBA on another machine.
 
    Two rules shape the whole design:
 
    1. NEVER listen to the whole units collection. At 10,000 drivers a day a
-      wholesale listener would download every record to every terminal and
-      exhaust the daily read quota before lunch. Only OPEN units (not yet
+      wholesale listener would download every record to every terminal. Only OPEN units (not yet
       packed or scrapped) are live; anything older is fetched by serial on
       demand, and reports load a date range when asked.
 
    2. Serial numbers are allocated in a transaction. Two PCs generating
       labels at the same moment must never be handed the same range.
 
-   If firebase-config.js is missing or still has placeholder values, the app
+   If the page is opened as a plain file, without the server, the app
    falls back to this computer's own browser storage and says so, so a single
    terminal still works exactly as it did during the trial.
 ---------------------------------------------------------------------- */
@@ -868,9 +886,8 @@ var SYNC_TIMER = null;
    the admin panel takes exactly its share back off the WO. */
 var CRM_WOS = [], WOSTAT = {}, MI_WO = null, CRM_WO_ERR = "";
 /* Switched OFF for now: Ronch Trace runs on its own, without CRM work orders.
-   To turn the link on later, add  linkCrmWO: true  to APP_SETTINGS in
-   firebase-config.js — nothing else has to change. */
-var LINK_WO = !!(window.APP_SETTINGS && window.APP_SETTINGS.linkCrmWO === true);
+   The CRM lives in another database, so the link would need new work first. */
+var LINK_WO = false;
 var WO_FIELDS = {s0:"PCBA testing", s1:"Hi-pot and ground", s2:"Ageing", s3:"Final testing", s4:"Packing"};
 function woDocId(no){ return encodeURIComponent(String(no)).replace(/\./g, "%2E"); }
 function woByNo(no){ return CRM_WOS.filter(function(w){ return w.no === no; })[0] || null; }
@@ -882,7 +899,7 @@ function modelKey(part){
     ? part.charAt(0) + part.charAt(2) + part.charAt(3) + part.charAt(4) + part.charAt(5) : "";
 }
 function woSend(wo, day, add, extra){
-  if(!CLOUD.on || !CLOUD.ready || !wo) return;
+  if(!LINK_WO || !CLOUD.on || !CLOUD.ready || !wo) return;
   var F = CLOUD.fs, d = {wo:wo, _ts:Date.now(), at:now()}, dd = {};
   Object.keys(add).forEach(function(k){ d[k] = F.increment(add[k]); dd[k] = F.increment(add[k]); });
   d.days = {}; d.days[day] = dd;
@@ -956,8 +973,7 @@ function renderWoRow(){
 }
 
 function cloudConfigured(){
-  var c = window.FIREBASE_CONFIG;
-  return !!(c && c.apiKey && String(c.apiKey).indexOf("PASTE") < 0 && c.projectId);
+  return /^https?:$/.test(location.protocol) && !!window.TraceCloud;
 }
 
 function setSync(state, note){
@@ -994,18 +1010,12 @@ function queueSync(){
 
 function flushSync(){
   if(!CLOUD.on || !CLOUD.ready) return;
-  var F = CLOUD.fs, ops = [];
+  var ops = [];
 
   Object.keys(db.units).forEach(function(k){
     var j = stable(db.units[k]);
     if(SHADOW.units[k] !== j) ops.push(["set", COL("units"), k, unitDoc(db.units[k]), "units", j]);
   });
-  Object.keys(db.encIndex).forEach(function(k){
-    var j = stable(db.encIndex[k]);
-    if(SHADOW.enc[k] !== j)
-      ops.push(["set", COL("enc"), k, {board:db.encIndex[k], open:true, _ts:Date.now()}, "enc", j]);
-  });
-  Object.keys(REMOVED.enc).forEach(function(k){ ops.push(["del", COL("enc"), k, null, "enc", null]); });
   Object.keys(REMOVED.units).forEach(function(k){ ops.push(["del", COL("units"), k, null, "units", null]); });
   Object.keys(REMOVED.boxes).forEach(function(k){ ops.push(["del", COL("boxes"), k, null, "boxes", null]); });
   Object.keys(REMOVED.batches).forEach(function(k){ ops.push(["del", COL("batches"), k, null, "batches", null]); });
@@ -1024,9 +1034,7 @@ function flushSync(){
   });
   Object.keys(REMOVED.limits).forEach(function(k){ ops.push(["del", COL("limits"), k, null, "limits", null]); });
 
-  var meta = {minAgeingMinutes:db.settings.minAgeingMinutes, boxQuantity:db.settings.boxQuantity,
-              qrPrint:db.settings.qrPrint || null, ageingMins:db.ageingMins || {},
-              packing:db.packing || {current:[]}};
+  var meta = metaDoc();
   var mj = stable(meta);
   if(SHADOW.meta !== mj) ops.push(["set", COL("meta"), "settings", meta, "meta", mj]);
 
@@ -1041,15 +1049,23 @@ function flushSync(){
   ops.forEach(function(o){ INFLIGHT[o[4] + "|" + o[2]] = (o[0] === "del" ? "\u0000del" : o[5]); });
   setSync("busy", "Saving " + Object.keys(INFLIGHT).length + "…");
   var left = 0;
-  for(var i = 0; i < ops.length; i += 400){
+  for(var i = 0; i < ops.length; i += 150){
     (function(part){
-      var batch = F.writeBatch(CLOUD.db);
-      part.forEach(function(o){
-        var ref = F.doc(CLOUD.db, o[1], o[2]);
-        if(o[0] === "del") batch.delete(ref); else batch.set(ref, o[3]);
+      // Only what changed since the copy last seen is sent, field by field.
+      var send = part.map(function(o){
+        var c = o[4], i = o[2];
+        if(o[0] === "del") return {c:c, i:c === "meta" ? "settings" : i, del:1};
+        var old = c === "meta" ? SHADOW.meta : SHADOW[c][i], next = JSON.parse(JSON.stringify(o[3]));
+        delete next._ts;
+        if(!old) return {c:c, i:i, isNew:1, set:next};
+        var base = JSON.parse(old);
+        if(c === "units") base = unitDoc(base);
+        if(c === "limits") base = {part:i, stations:base};
+        var d = TraceCloud.diff(base, next);
+        return {c:c, i:i, set:d.set, unset:d.unset};
       });
       left++;
-      batch.commit().then(function(){
+      TraceCloud.commit(send).then(function(){
         SAVE_PROGRESS_AT = Date.now();
         part.forEach(function(o){
           var key = o[4] + "|" + o[2];
@@ -1067,12 +1083,11 @@ function flushSync(){
         part.forEach(function(o){ delete INFLIGHT[o[4] + "|" + o[2]]; });
         left--;
         CLOUD.lastErr = (e && (e.code || e.message)) || String(e);
-        // Offline writes stay queued inside Firestore and go up when the link returns.
         setSync(navigator.onLine ? "bad" : "busy",
           navigator.onLine ? ("Not saved: " + CLOUD.lastErr) : "Offline · queued");
         if(navigator.onLine) showSaveError(e);
       });
-    })(ops.slice(i, i + 400));
+    })(ops.slice(i, i + 150));
   }
 }
 
@@ -1081,10 +1096,8 @@ var INFLIGHT = {};
    on screen, not only in the small status line. */
 function showSaveError(e){
   var msg = String((e && (e.code || "")) + " " + ((e && e.message) || e));
-  var why = /resource-exhausted|quota/i.test(msg)
-    ? "The Firebase daily limit has been reached. Scans on this PC are NOT reaching the other stations until the limit resets or the Firebase project is moved to the Blaze plan."
-    : /permission/i.test(msg)
-    ? "Firebase refused the save for this login. Check that the PC is signed in as production and that the security rules are published."
+  var why = /permission/i.test(msg)
+    ? "This login is not allowed to save this. Check that the PC is signed in as production."
     : "Scans on this PC are not reaching the other stations.";
   var bar = document.getElementById("saveErrBar");
   if(!bar){
@@ -1095,22 +1108,24 @@ function showSaveError(e){
   }
   bar.innerHTML = '<b style="color:var(--bad)">Not saved to the shared records</b><br>' + why
     + '<div class="muted" style="font-size:12px;margin-top:6px">' + msg.replace(/</g, "&lt;") + '</div>'
-    + '<div style="margin-top:8px"><button class="ghost" onclick="hideSaveError();flushSync()">Try again</button></div>';
+    + '<div style="margin-top:8px"><button class="ghost" onclick="hideSaveError();flushSync();TraceCloud.retry()">Try again</button></div>';
 }
-/* When the daily limit is used up Firebase does not report an error: its library
-   keeps retrying and the save simply never finishes. So a save that makes no
-   progress for a while is reported here. The scans stay queued on this PC. */
+/* A save that cannot get through (no internet, or the site is down or paused) is
+   kept on this PC and tried again. Say so once it has waited for a while. */
 var SAVE_PROGRESS_AT = 0, STUCK_MS = 20000;
 function checkStuckSave(){
-  var n = Object.keys(INFLIGHT).length, b = document.getElementById("saveErrBar");
-  if(b && b.dataset.stuck && (!n || Date.now() - SAVE_PROGRESS_AT < STUCK_MS)){ b.remove(); b = null; }
-  if(!n || b || Date.now() - SAVE_PROGRESS_AT < STUCK_MS) return;
+  if(!CLOUD.on) return;
+  var n = TraceCloud.waiting(), b = document.getElementById("saveErrBar");
+  var late = n && Date.now() - TraceCloud.oldestWaiting() > STUCK_MS;
+  if(CLOUD.ready && !Object.keys(INFLIGHT).length) setSync(n ? "busy" : "ok", n ? "Saving " + n + "…" : onlineText());
+  if(b && b.dataset.stuck && !late){ b.remove(); b = null; }
+  if(!late || b) return;
   showSaveError("");
   b = document.getElementById("saveErrBar"); b.dataset.stuck = "1";
   b.innerHTML = '<b style="color:var(--bad)">Scans on this PC are not reaching the other stations</b><br>'
-    + n + (n === 1 ? " record is" : " records are") + " waiting to be saved. "
+    + n + (n === 1 ? " save is" : " saves are") + " waiting to be saved. "
     + (navigator.onLine
-        ? "Most likely the Firebase daily limit is used up, or the internet is blocked. Tell the supervisor."
+        ? "The shared database is not answering: the internet may be down, or the Netlify site paused. Tell the supervisor."
         : "This PC has no internet connection.")
     + " They are kept on this PC and go up by themselves later. Do not clear the browser data.";
 }
@@ -1143,7 +1158,7 @@ function onlineText(){
 function applyUnits(docs){
   var seen = {};
   docs.forEach(function(d){
-    var u = d.data();
+    var u = d;
     delete u.open; delete u._ts; delete u.part;
     // Deleted here a moment ago; the server copy is on its way out.
     if(REMOVED.units[u.board]) return;
@@ -1185,7 +1200,7 @@ function rebuildEncIndex(){
 var LOADED_FOR_REPORT = {};
 
 function startCloud(){
-  var F = CLOUD.fs, got = {}, need = 4;
+  var T = TraceCloud, got = {}, need = 4;
   var done = function(k){
     got[k] = 1;
     if(!CLOUD.ready && Object.keys(got).length >= need){
@@ -1196,78 +1211,77 @@ function startCloud(){
     } else if(CLOUD.ready) { renderAll(); }
   };
 
-  F.onSnapshot(
-    F.query(F.collection(CLOUD.db, COL("units")),
-            F.where("open", "==", true),
-            F.orderBy("createdAt", "desc"),
-            F.limit(CLOUD.openCap)),
-    function(snap){
-      CLOUD.capped = snap.size >= CLOUD.openCap;
-      applyUnits(snap.docs);
+  T.listen("units", {keep:function(d){ return d.open; }, order:"createdAt", limit:CLOUD.openCap}, function(rows){
+      CLOUD.capped = rows.length >= CLOUD.openCap;
+      applyUnits(rows.map(function(x){ return x[1]; }));
       done("units");
-    }, function(e){ cloudFail("units", e); });
+  });
 
-  F.onSnapshot(F.query(F.collection(CLOUD.db, COL("boxes")),
-                       F.orderBy("createdAt", "desc"), F.limit(300)),
-    function(snap){
+  T.listen("boxes", {order:"createdAt", limit:300}, function(rows){
       var freshB = (db.boxes || []).filter(function(b){ return SHADOW.boxes[b.id] === undefined; });
-      db.boxes = snap.docs.map(function(d){ return d.data(); })
+      db.boxes = rows.map(function(x){ return x[1]; })
                      .filter(function(b){ return !REMOVED.boxes[b.id]; }).reverse();
       db.boxes.forEach(function(b){ SHADOW.boxes[b.id] = stable(b); });
       freshB.forEach(function(b){ if(!SHADOW.boxes[b.id]) db.boxes.push(b); });
       done("boxes");
-    }, function(e){ cloudFail("boxes", e); });
+  });
 
-  F.onSnapshot(F.query(F.collection(CLOUD.db, COL("batches")),
-                       F.orderBy("at", "desc"), F.limit(200)),
-    function(snap){
+  T.listen("batches", {order:"at", limit:200}, function(rows){
       var fresh = db.batches.filter(function(b){ return SHADOW.batches[b.id] === undefined; });
-      db.batches = snap.docs.map(function(d){ return d.data(); })
+      db.batches = rows.map(function(x){ return x[1]; })
                       .filter(function(b){ return !REMOVED.batches[b.id]; });
       db.batches.forEach(function(b){ SHADOW.batches[b.id] = stable(b); });
       fresh.forEach(function(b){ if(!SHADOW.batches[b.id]) db.batches.unshift(b); });
       done("batches");
-    }, function(e){ cloudFail("batches", e); });
+  });
 
-  F.onSnapshot(F.collection(CLOUD.db, COL("limits")), function(snap){
+  T.listen("limits", {}, function(rows){
+    // An edit made here a moment ago and not yet written must not be undone.
+    var mine = {};
+    Object.keys(db.limits).forEach(function(k){ if(SHADOW.limits[k] !== stable(db.limits[k])) mine[k] = db.limits[k]; });
     db.limits = {};
-    snap.docs.forEach(function(d){
-      var v = d.data();
-      db.limits[d.id] = v.stations || {};
-      SHADOW.limits[d.id] = stable(db.limits[d.id]);
+    rows.forEach(function(x){
+      if(REMOVED.limits[x[0]]) return;
+      db.limits[x[0]] = x[1].stations || {};
+      SHADOW.limits[x[0]] = stable(db.limits[x[0]]);
     });
+    Object.keys(mine).forEach(function(k){ db.limits[k] = mine[k]; });
     done("limits");
-  }, function(e){ cloudFail("limits", e); });
+  });
 
-  if(LINK_WO) F.onSnapshot(F.collection(CLOUD.db, "pf_wos"), function(snap){
-    CRM_WO_ERR = "";
-    CRM_WOS = snap.docs.map(function(d){ return d.data(); })
-      .filter(function(w){ return w && w.no && !w.closed; })
-      .sort(function(a, b){ return String(b.no).localeCompare(String(a.no), undefined, {numeric:true}); });
-    renderWoRow();
-  }, function(e){ CRM_WOS = []; CRM_WO_ERR = (e && e.message) || String(e); renderWoRow(); });
-
-  if(LINK_WO) F.onSnapshot(F.collection(CLOUD.db, COL("wostats")), function(snap){
-    WOSTAT = {};
-    snap.docs.forEach(function(d){ var v = d.data(); WOSTAT[v.wo || decodeURIComponent(d.id)] = v; });
-    renderWoRow();
-  }, function(){});
-
-  F.onSnapshot(F.doc(CLOUD.db, COL("meta"), "settings"), function(d){
-    if(d.exists()){
-      var m = d.data();
+  T.listen("meta", {}, function(rows){
+    var by = {}; rows.forEach(function(x){ by[x[0]] = x[1]; });
+    if(by.serials) db.serials = by.serials.last || {};
+    var m = by.settings, mine = SHADOW.meta && SHADOW.meta !== stable(metaDoc());
+    if(m && !mine){
       db.settings.minAgeingMinutes = m.minAgeingMinutes != null ? m.minAgeingMinutes : 2;
       db.settings.boxQuantity = m.boxQuantity != null ? m.boxQuantity : 10;
       if(m.qrPrint) db.settings.qrPrint = m.qrPrint;
       db.ageingMins = m.ageingMins || {};
       db.packing = m.packing || {current:[]};
       db.packing.current = db.packing.current || [];
-      SHADOW.meta = stable({minAgeingMinutes:db.settings.minAgeingMinutes,
-        boxQuantity:db.settings.boxQuantity, qrPrint:db.settings.qrPrint || null,
-        ageingMins:db.ageingMins, packing:db.packing});
     }
+    if(!mine) SHADOW.meta = stable(metaDoc());
     done("meta");
-  }, function(e){ cloudFail("settings", e); });
+  });
+
+  T.onConflict(function(c){
+    var u = c.doc && c.doc.d;
+    beep("bad");
+    if(c.enclosure) return banner("bad", "ENCLOSURE ALREADY USED — STOP",
+      c.enclosure + " already belongs to driver " + c.other + ". Set this one aside and scan it again with a new enclosure.");
+    banner("bad", c.gone ? "RECORD DELETED" : "DUPLICATE SERIAL — STOP",
+      c.gone ? c.i + " was deleted by the admin. This scan was not saved."
+      : c.i + " was already built" + (u && u.packing ? " and packed in " + u.packing.boxId : "")
+        + ". Set it aside and tell the supervisor.");
+  });
+
+  T.start().catch(function(e){ cloudFail("the shared records", e); });
+}
+function metaDoc(){
+  return {minAgeingMinutes:db.settings.minAgeingMinutes, boxQuantity:db.settings.boxQuantity,
+          qrPrint:db.settings.qrPrint || null, ageingMins:db.ageingMins || {},
+          packing:db.packing || {current:[]}};
 }
 
 function cloudFail(what, e){
@@ -1277,9 +1291,8 @@ function cloudFail(what, e){
   if(box) box.innerHTML = '<div style="color:var(--bad)">Could not read ' + what + ':<br>'
     + xmlEsc(CLOUD.lastErr) + '</div>'
     + '<div class="muted" style="margin-top:12px;font-size:13px">'
-    + 'Check that the security rules are published and this login is allowed.</div>';
-  /* Also show it on whatever screen is open, with any Firebase link clickable
-     (a missing index comes with a one-click "create index" link). */
+    + 'Check the internet connection, then reload this page.</div>';
+  /* Also show it on whatever screen is open. */
   var bar = document.getElementById("cloudErrBar");
   if(!bar){
     bar = document.createElement("div"); bar.id = "cloudErrBar";
@@ -1288,12 +1301,7 @@ function cloudFail(what, e){
       + "line-height:1.5;word-break:break-word;max-height:40vh;overflow:auto";
     document.body.appendChild(bar);
   }
-  var msg = xmlEsc(CLOUD.lastErr).replace(/(https:\/\/[^\s<]+)/g,
-    '<a href="$1" target="_blank" rel="noopener" style="color:var(--info)">$1</a>');
-  var isIndex = /requires an index|index/i.test(CLOUD.lastErr);
-  bar.innerHTML = '<b style="color:var(--bad)">Could not read ' + xmlEsc(what) + '</b><br>' + msg
-    + (isIndex ? '<div style="margin-top:8px;color:var(--wait)">Firestore needs an index for this. Sign in to the Firebase console, '
-      + 'click the link above, press <b>Create index</b>, wait 2–5 minutes until it shows <b>Enabled</b>, then reload this page.</div>' : '')
+  bar.innerHTML = '<b style="color:var(--bad)">Could not read ' + xmlEsc(what) + '</b><br>' + xmlEsc(CLOUD.lastErr)
     + '<div style="margin-top:8px"><button class="ghost" onclick="location.reload()">Reload</button></div>';
 }
 
@@ -1307,38 +1315,16 @@ function renderAll(){
 /* ---------- a unit that is no longer in the live set ---------- */
 function deepLookup(serial, cb){
   if(!CLOUD.on || !CLOUD.ready) return cb(null, "not connected");
-  var F = CLOUD.fs, c = classify(serial);
-  var errOf = function(e){ return (e && (e.code || e.message)) || String(e); };
-  var clean = function(u){ delete u.open; delete u._ts; delete u.part; return u; };
-  var step2 = function(bd){
-    if(!bd) return cb(null);
-    F.getDoc(F.doc(CLOUD.db, COL("units"), bd)).then(function(d){
-      cb(d.exists() ? clean(d.data()) : null);
-    }).catch(function(e){ cb(null, errOf(e)); });
-  };
-  if(c.kind !== "enclosure") return step2(c.serial);
-  if(db.encIndex[c.serial]) return step2(db.encIndex[c.serial]);
-  F.getDoc(F.doc(CLOUD.db, COL("enc"), c.serial)).then(function(d){
-    if(d.exists()) return step2(d.data().board);
-    // No index entry: look for the unit that carries this enclosure.
-    return F.getDocs(F.query(F.collection(CLOUD.db, COL("units")), F.where("enclosure", "==", c.serial), F.limit(1)))
-      .then(function(q){ cb(q.docs.length ? clean(q.docs[0].data()) : null); });
-  }).catch(function(e){ cb(null, errOf(e)); });
+  var c = classify(serial);
+  TraceCloud.find(c.serial).then(function(u){
+    if(u){ delete u.open; delete u._ts; delete u.part; }
+    cb(u || null);
+  }, function(e){ cb(null, (e && e.message) || String(e)); });
 }
 
 /* ---------- serial allocation, safe across terminals ---------- */
 function allocateCloud(part, qty, cb){
-  var F = CLOUD.fs, ref = F.doc(CLOUD.db, COL("meta"), "serials");
-  F.runTransaction(CLOUD.db, function(tx){
-    return tx.get(ref).then(function(d){
-      var cur = (d.exists() && d.data().last) ? d.data().last : {};
-      var from = (cur[part] || 0) + 1, to = from + qty - 1;
-      if(to > 999999) throw new Error("range-full");
-      cur[part] = to;
-      tx.set(ref, {last:cur, _ts:Date.now()});
-      return {from:from, to:to};
-    });
-  }).then(function(r){
+  TraceCloud.serials(part, qty).then(function(r){
     db.serials[part] = r.to;
     var batch = {id:"B" + Date.now().toString(36).toUpperCase() + Math.floor(Math.random()*900+100),
                  at:now(), part:part, from:r.from, to:r.to, qty:qty,
@@ -1347,22 +1333,18 @@ function allocateCloud(part, qty, cb){
     save();
     cb(batch);
   }).catch(function(e){
-    cb(null, e.message === "range-full"
-      ? "This part code has reached serial 999999."
-      : ("Could not reserve the serial range: " + (e.message || e)));
+    cb(null, "Could not reserve the serial range: " + (e.message || e));
   });
 }
 
 /* ---------- loading past records for a report ---------- */
 function loadRange(fromISO, toISO, cb){
   if(!CLOUD.on || !CLOUD.ready) return cb(0, "Not connected to the shared database.");
-  var F = CLOUD.fs;
   CLOUD.rangeErr = "";
   var take = function(docs){
     var n = 0;
     docs.forEach(function(d){
-      var u = d.data();
-      if(!u.board) u.board = d.id;                 // keyed by board serial; never lose a record
+      var u = d;
       var c = u.createdAt || (u.miLine && u.miLine.at) || "";
       if(c && (c < fromISO || c > toISO)) return;
       delete u.open; delete u._ts; delete u.part;
@@ -1374,24 +1356,8 @@ function loadRange(fromISO, toISO, cb){
     try { renderAll(); } catch(e){ CLOUD.rangeErr = "display: " + ((e && e.message) || e); }
     return n;
   };
-  /* Plain read of the collection, filtered here. Slower than the indexed query
-     but it cannot be defeated by an index or a field that is missing. */
-  var fallback = function(why, cb2){
-    CLOUD.rangeErr = why || "";
-    F.getDocs(F.query(F.collection(CLOUD.db, COL("units")), F.limit(10000)))
-     .then(function(snap){ cb2(take(snap.docs), null); })
-     .catch(function(e){ cb2(0, (e && e.message) || String(e)); });
-  };
-  F.getDocs(F.query(F.collection(CLOUD.db, COL("units")),
-      F.where("createdAt", ">=", fromISO),
-      F.where("createdAt", "<=", toISO),
-      F.orderBy("createdAt", "asc"),
-      F.limit(10000)))
-   .then(function(snap){
-      var n = take(snap.docs);
-      if(n) return cb(n, null);
-      fallback("range query returned nothing", cb);
-   }).catch(function(e){ fallback((e && e.message) || String(e), cb); });
+  TraceCloud.units(fromISO, toISO, 20000).then(function(list){ cb(take(list), null); })
+    .catch(function(e){ CLOUD.rangeErr = (e && e.message) || String(e); cb(0, CLOUD.rangeErr); });
 }
 
 function clearReportLoad(){
@@ -1518,7 +1484,7 @@ function hhmm(iso){ return iso ? new Date(iso).toLocaleTimeString([], {hour:"2-d
 /* Stamped at build time. The station PCs keep this page open all day, so the
    app asks the server now and then whether a newer build has been published
    rather than relying on anyone remembering to reload after a deploy. */
-var BUILD_ID = "2026-12-30-1100";
+var BUILD_ID = "2026-12-31-1000";
 var UPDATE_SEEN = false, UPDATE_CHECKED = 0;
 
 function checkForUpdate(){
@@ -1596,7 +1562,7 @@ function load(){
 }
 function save(){
   savePC();                       // station + instrument settings stay on this PC
-  if(CLOUD.on) return queueSync(); // shared data goes to Firestore
+  if(CLOUD.on) return queueSync(); // shared data goes to the server
   try{ localStorage.setItem(KEY, JSON.stringify(db)); }
   catch(e){ alert("Could not save. If this page is open in private browsing, data will be lost on close."); }
 }
@@ -1818,7 +1784,22 @@ function printCommandCards(){
   w.document.open(); w.document.write(html); w.document.close();
 }
 
+/* Scans are judged one at a time and in order, also while one of them is
+   waiting for news from the other stations. */
+var SCAN_QUEUE = [], SCAN_WAITING = false;
 function handleScan(raw){
+  if(SCAN_WAITING){ SCAN_QUEUE.push(raw); return; }
+  var c = classify(raw);
+  // A new board at MI needs nothing from the others; the server refuses a duplicate.
+  if(!CLOUD.on || !CLOUD.ready || (c.kind !== "board" && c.kind !== "enclosure") || station.key === "MI")
+    return judgeScan(raw);
+  SCAN_WAITING = true;
+  TraceCloud.fresh(10000, 2500).then(function(){ return new Promise(function(ok){ setTimeout(ok, 0); }); }).then(function(){
+    SCAN_WAITING = false;
+    try{ judgeScan(raw); } finally { if(SCAN_QUEUE.length) handleScan(SCAN_QUEUE.shift()); }
+  });
+}
+function judgeScan(raw){
   var cmd = String(raw || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
   if(cmd.indexOf("CMD") === 0) return runCommand(cmd.slice(3));
   var c0 = classify(raw);
@@ -1831,35 +1812,20 @@ function handleScan(raw){
   if(!worthChecking) return handleScanNow(raw);
   DEEP_TRIED[c0.serial] = Date.now();
 
-  // Where an unknown code is the NORMAL case — a fresh board at MI Line, an
-  // unused enclosure being paired at hi-pot — never make the operator wait.
-  // Check in the background only to catch a serial that was already built.
-  var normallyNew = (station.key === "MI" && c0.kind === "board")
-                 || (station.key === "HIPOT" && c0.kind === "enclosure");
-
-  if(normallyNew){
-    var scanStart = Date.now();
-    deepLookup(c0.serial, function(u){
-      if(!u) return;
-      var sameUnit = u.board === c0.serial || u.enclosure === c0.serial;
-      if(!sameUnit) return;
-      // Our own new record can come back from the server: not a duplicate.
-      var mine = db.units[u.board];
-      if(mine && mine.createdAt && mine.createdAt === u.createdAt) return;
-      var made = Date.parse(u.createdAt || (u.miLine && u.miLine.at) || "");
-      if(isFinite(made) && made >= scanStart - 2000) return;
-      beep("bad");
-      banner("bad", "DUPLICATE SERIAL — STOP",
-        c0.serial + " was already built"
-        + (u.packing ? " and packed in " + u.packing.boxId : "")
-        + ". Set it aside and tell the supervisor.");
-    });
+  // A fresh board at MI Line, or an unused enclosure being paired at hi-pot, is
+  // normally unknown: never make the operator wait. The server refuses a code
+  // that was already used, and that shows as a stop message (see onConflict).
+  if((station.key === "MI" && c0.kind === "board") || (station.key === "HIPOT" && c0.kind === "enclosure"))
     return handleScanNow(raw);
-  }
 
   // Everywhere else the unit must already exist, so fetch it before deciding.
   waiting("Checking the shared records…", c0.serial);
-  deepLookup(c0.serial, function(u){ absorb(u); handleScanNow(raw); });
+  SCAN_WAITING = true;
+  deepLookup(c0.serial, function(u){
+    SCAN_WAITING = false;
+    absorb(u); handleScanNow(raw);
+    if(SCAN_QUEUE.length) handleScan(SCAN_QUEUE.shift());
+  });
 }
 
 var SCAN_CTX = null;
@@ -3822,7 +3788,7 @@ function paintSuggestion(){
 ------------------------------------------------------------------- */
 function nextSerial(part){ return (db.serials[part] || 0) + 1; }
 
-/* Shared mode reserves the range in a Firestore transaction, so two PCs
+/* Shared mode reserves the range on the server, so two PCs
    printing at the same moment can never be given the same serials. */
 function allocate(part, qty){
   var from = nextSerial(part), to = from + qty - 1;
@@ -4316,12 +4282,14 @@ function togglePassword(){
   var g = el("pwPanel");
   g.classList.toggle("hide");
   if(g.classList.contains("hide")) return;
-  if(!CLOUD.on || !CLOUD.auth || !CLOUD.auth.currentUser){
+  if(!CLOUD.on || !CLOUD.user){
     el("pwOut").innerHTML = '<span class="muted">This computer is not signed in to the shared '
       + 'database, so there is no password to change here.</span>';
     return;
   }
-  el("pwWho").textContent = CLOUD.auth.currentUser.email || "";
+  var admin = CLOUD.user === "admin", who = el("pwWho");
+  who.innerHTML = (admin ? LOGIN_NAMES() : [CLOUD.user]).map(function(x){
+    return '<option' + (x === CLOUD.user ? " selected" : "") + '>' + x + '</option>'; }).join("");
   el("pwOld").value = el("pwNew").value = el("pwNew2").value = "";
   el("pwOut").textContent = "";
   setTimeout(function(){ el("pwOld").focus(); }, 60);
@@ -4329,33 +4297,26 @@ function togglePassword(){
 
 function doChangePassword(){
   var out = el("pwOut");
-  var u = CLOUD.auth && CLOUD.auth.currentUser;
+  var u = CLOUD.user, who = el("pwWho").value;
   if(!u) return;
   var oldP = el("pwOld").value, a = el("pwNew").value, b = el("pwNew2").value;
   var bad = function(m){ out.innerHTML = '<span style="color:var(--bad)">' + m + '</span>'; };
-  if(!oldP) return bad("Enter the current password.");
-  if(a.length < 6) return bad("The new password must be at least 6 characters.");
+  if(!oldP) return bad("Enter the " + u + " password.");
+  if(a.length < 8) return bad("The new password must be at least 8 characters.");
   if(a !== b) return bad("The two new passwords do not match.");
-  if(a === oldP) return bad("The new password is the same as the current one.");
+  if(who === u && a === oldP) return bad("The new password is the same as the current one.");
 
   out.innerHTML = '<span style="color:var(--wait)">Changing…</span>';
-  var A = CLOUD.authFns;
-  A.reauthenticateWithCredential(u, A.EmailAuthProvider.credential(u.email, oldP))
-    .then(function(){ return A.updatePassword(u, a); })
+  TraceCloud.changePassword(oldP, a, who)
     .then(function(){
       el("pwOld").value = el("pwNew").value = el("pwNew2").value = "";
       out.innerHTML = '<span style="color:var(--ok)">Password changed. '
         + 'Every station using this login needs the new one — terminals already signed in '
         + 'keep working until they sign out.</span>';
-      notify("ok","Password changed", u.email);
+      notify("ok","Password changed", who);
     })
     .catch(function(e){
-      var m = String(e.code || e.message || e);
-      bad(/wrong-password|invalid-credential|invalid-login/.test(m) ? "The current password is wrong."
-        : /weak-password/.test(m) ? "That password is too weak — use at least 6 characters."
-        : /requires-recent-login/.test(m) ? "Sign out and in again, then change it."
-        : /network/.test(m) ? "No connection to Firebase."
-        : m);
+      bad(e.message || String(e));
     });
 }
 
@@ -5809,20 +5770,19 @@ function explainEmpty(done){
     return done(base + " This terminal is running on its own browser storage (not the shared database), "
       + "so it only sees drivers scanned on this same computer.");
   if(!CLOUD.ready) return done(base + " The shared database is not connected yet.");
-  var F = CLOUD.fs;
-  F.getDocs(F.query(F.collection(CLOUD.db, COL("units")), F.limit(500))).then(function(snap){
-    if(!snap.size) return done(base + " The shared database holds no driver records at all"
+  TraceCloud.units("", "", 1500).then(function(list){
+    if(!list.length) return done(base + " The shared database holds no driver records at all"
       + (CLOUD.lastErr ? " (last error: " + CLOUD.lastErr + ")" : "")
       + ". The scans from the trial were never saved - check the footer showed 'Shared \u00b7 live' "
-      + "while scanning and that the security rules were published.");
+      + "while scanning.");
     var lo = "", hi = "";
-    snap.docs.forEach(function(d){
-      var c = d.data().createdAt || "";
+    list.forEach(function(d){
+      var c = d.createdAt || "";
       if(c && (!lo || c < lo)) lo = c;
       if(c && (!hi || c > hi)) hi = c;
     });
     done(base + (CLOUD.rangeErr ? " [report fetch: " + CLOUD.rangeErr + "]" : "")
-      + " The shared database does hold " + snap.size + " driver record" + (snap.size === 1 ? "" : "s")
+      + " The shared database does hold " + list.length + (list.length >= 1500 ? " or more" : "") + " driver record" + (list.length === 1 ? "" : "s")
       + (lo ? ", created between " + lo.slice(0,10) + " and " + hi.slice(0,10) : "")
       + ". Press 'All dates' and export again.");
   }).catch(function(e){
@@ -6324,43 +6284,34 @@ function startTerminal(){
 /* ---------- boot ---------- */
 var PC_STATION = loadPC();
 
-function showLoginEmail(){
-  var dom = (window.APP_SETTINGS && window.APP_SETTINGS.loginDomain) || "ronch-floor.app";
-  var e = el("loginEmail");
-  if(e && el("loginUser").value) e.textContent = "signing in as  " + el("loginUser").value + "@" + dom;
-}
+function LOGIN_NAMES(){ return (window.APP_SETTINGS && window.APP_SETTINGS.stationLogins) || ["production"]; }
 
 function doSignIn(){
-  var dom = (window.APP_SETTINGS && window.APP_SETTINGS.loginDomain) || "ronch-floor.app";
-  var email = el("loginUser").value + "@" + dom, pass = el("loginPass").value;
+  var pass = el("loginPass").value;
   if(!pass) { el("loginErr").textContent = "Enter the password."; return; }
   el("loginErr").textContent = "Signing in…";
-  CLOUD.authFns.signInWithEmailAndPassword(CLOUD.auth, email, pass)
+  TraceCloud.signIn(el("loginUser").value, pass)
     .then(function(){ el("loginPass").value = ""; el("loginErr").textContent = ""; })
-    .catch(function(e){
-      var m = String(e.code || e.message || e);
-      // Firebase hides whether the account exists (email enumeration protection,
-      // on by default since Sept 2023), so one error covers both causes. Saying
-      // only "wrong password" sends people hunting for the wrong problem.
-      el("loginErr").innerHTML =
-        /wrong-password|invalid-credential|invalid-login/.test(m)
-          ? 'Sign-in refused for <span class="mono">' + email + '</span>.<br>'
-            + '<span style="color:var(--dim);font-size:13px">Either the password is wrong, '
-            + 'or that exact address has no account in Firebase. Check both — Firebase '
-            + 'reports them the same way.</span>'
-      : /user-not-found/.test(m) ? "No account for " + email + ". Create it in Firebase."
-      : /too-many-requests/.test(m) ? "Too many attempts from this computer. Wait a few minutes."
-      : /network/.test(m) ? "No connection to Firebase."
-      : /operation-not-allowed/.test(m) ? "Email/password sign-in is switched off in Firebase."
-      : /unauthorized-domain/.test(m) ? "This address is not in Firebase's authorised domains."
-      : m;
-    });
+    .catch(function(e){ el("loginErr").textContent = e.message || String(e); });
+}
+
+/* Shown once, on a new database: choose the three passwords. */
+function doSetup(){
+  var err = el("setupErr"), pw = {};
+  LOGIN_NAMES().forEach(function(n){ pw[n] = el("setup_" + n).value; });
+  if(!el("setupCode").value.trim()) return err.textContent = "Enter the setup code.";
+  if(LOGIN_NAMES().some(function(n){ return pw[n].length < 8; })) return err.textContent = "Each password needs at least 8 characters.";
+  err.textContent = "Saving…";
+  TraceCloud.setup(el("setupCode").value.trim(), pw)
+    .then(function(){ hide("cloudSetup"); })
+    .catch(function(e){ err.textContent = e.message || String(e); });
 }
 
 function signOutCloud(){
   if(!CLOUD.on) return;
   if(!confirm("Sign this computer out of the shared database?")) return;
-  CLOUD.authFns.signOut(CLOUD.auth).then(function(){ location.reload(); });
+  TraceCloud.signOut().then(function(){ location.reload(); })
+    .catch(function(e){ notify("wait", "Still signed in", e.message || String(e)); });
 }
 
 /* Once the shared data has arrived, go to the station this PC is set to. */
@@ -6401,43 +6352,30 @@ function startLocalMode(reason){
   }
 }
 
-/* Firebase is loaded as a module; everything above runs without it. */
 (function bootstrap(){
   if(!cloudConfigured()){
-    return startLocalMode("firebase-config.js has not been filled in.");
+    return startLocalMode("the page was opened without its server.");
   }
-  el("bootMsg").textContent = "Loading Firebase…";
-  var settled = false;
-  window.__cloudFail = function(msg){ if(!settled){ settled = true; startLocalMode(msg); } };
-  // If the Firebase script itself cannot be fetched the module never runs at
-  // all, so nothing would call back. Fall back rather than hang.
-  setTimeout(function(){
-    if(!settled && !CLOUD.on)
-      startLocalMode("Firebase could not be reached — check this computer's internet connection.");
-  }, 12000);
-  window.__cloudGo = function(mods){
-    settled = true;
-    CLOUD.fs = mods.fs; CLOUD.authFns = mods.auth;
-    CLOUD.db = mods.db; CLOUD.auth = mods.authInst; CLOUD.on = true;
-    var logins = (window.APP_SETTINGS && window.APP_SETTINGS.stationLogins) || ["production"];
-    el("loginUser").innerHTML = logins.map(function(x){
-      return '<option value="' + x + '">' + x.charAt(0).toUpperCase() + x.slice(1) + '</option>';
-    }).join("");
-    showLoginEmail();
-    mods.auth.onAuthStateChanged(mods.authInst, function(u){
-      if(u){
-        CLOUD.user = (u.email || "").split("@")[0];
-        hide("cloudSignIn"); show("booting");
-        el("bootMsg").textContent = "Signed in as " + CLOUD.user + " · loading records…";
-        if(!CLOUD.ready) startCloud();
-      } else {
-        CLOUD.ready = false;
-        hide("booting"); hide("pick"); hide("term"); hide("signin");
-        show("cloudSignIn");
-        setTimeout(function(){ el("loginPass").focus(); }, 60);
-      }
-    });
-  };
+  el("bootMsg").textContent = "Connecting…";
+  CLOUD.on = true;
+  el("loginUser").innerHTML = LOGIN_NAMES().map(function(x){
+    return '<option value="' + x + '">' + x.charAt(0).toUpperCase() + x.slice(1) + '</option>';
+  }).join("");
+  TraceCloud.auth(function(name, info){
+    CLOUD.user = name;
+    if(name){
+      hide("cloudSignIn"); hide("cloudSetup"); show("booting");
+      el("bootMsg").textContent = "Signed in as " + name + " · loading records…";
+      if(!CLOUD.ready) startCloud();
+      return;
+    }
+    CLOUD.ready = false;
+    hide("booting"); hide("pick"); hide("term"); hide("signin");
+    if(info && info.setup) return show("cloudSetup");
+    show("cloudSignIn");
+    if(info && info.error) el("loginErr").textContent = info.error;
+    setTimeout(function(){ el("loginPass").focus(); }, 60);
+  });
 })();
 
 function buildStationCards(){
@@ -6611,38 +6549,5 @@ setInterval(function(){
 }, 800);
 </script>
 
-<script type="module">
-/* Firebase v12 modular SDK. Loaded as a module so the rest of the app can run
-   without it — if this fails, the page falls back to this computer's storage. */
-import { initializeApp } from "https://www.gstatic.com/firebasejs/12.0.0/firebase-app.js";
-import {
-  getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged,
-  EmailAuthProvider, reauthenticateWithCredential, updatePassword
-} from "https://www.gstatic.com/firebasejs/12.0.0/firebase-auth.js";
-import {
-  initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
-  collection, doc, getDoc, getDocs, onSnapshot, query, where, orderBy, limit,
-  writeBatch, runTransaction, setDoc, increment
-} from "https://www.gstatic.com/firebasejs/12.0.0/firebase-firestore.js";
-
-try{
-  const app = initializeApp(window.FIREBASE_CONFIG);
-  // Offline cache keeps the bench working when the network drops, and the
-  // multi-tab manager stops two tabs on one PC from fighting over it.
-  const db = initializeFirestore(app, {
-    localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
-  });
-  const authInst = getAuth(app);
-  window.__cloudGo({
-    db, authInst,
-    fs: { collection, doc, getDoc, getDocs, onSnapshot, query, where, orderBy,
-          limit, writeBatch, runTransaction, setDoc, increment },
-    auth: { signInWithEmailAndPassword, signOut, onAuthStateChanged,
-            EmailAuthProvider, reauthenticateWithCredential, updatePassword }
-  });
-}catch(e){
-  window.__cloudFail("Firebase could not start: " + (e && e.message ? e.message : e));
-}
-</script>
 </body>
 </html>

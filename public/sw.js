@@ -1,8 +1,8 @@
 // Ronch Traceability · offline shell (network first, cache as fallback).
 // The app must keep working at the bench when the network drops, so the page
-// itself is cached. Firebase data never is — Firestore does its own offline.
-const CACHE = "ronch-trace-v25";
-const SHELL = ["./", "index.html", "dual.html", "firebase-config.js", "manifest.json",
+// itself is cached. The shared records are kept by cloud.js, not here.
+const CACHE = "ronch-trace-v26";
+const SHELL = ["./", "index.html", "dual.html", "app-config.js", "cloud.js", "manifest.json",
                "icons/icon-192.png", "icons/icon-512.png"];
 
 self.addEventListener("install", e => {
@@ -16,9 +16,7 @@ self.addEventListener("activate", e => {
 self.addEventListener("fetch", e => {
   const u = new URL(e.request.url);
   if (e.request.method !== "GET") return;
-  // never cache Firebase data or auth traffic
-  if (/googleapis\.com$/.test(u.hostname) && !/fonts\.googleapis\.com$/.test(u.hostname)) return;
-  if (/firebaseio\.com$|firebaseapp\.com$/.test(u.hostname)) return;
+  if (u.origin === location.origin && u.pathname.startsWith("/api/")) return;
   e.respondWith(fetch(e.request).then(r => {
     if (r.ok && (u.origin === location.origin || /gstatic\.com|cdnjs\.cloudflare\.com/.test(u.hostname))) {
       const copy = r.clone();
