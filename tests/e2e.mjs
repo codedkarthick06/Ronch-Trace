@@ -93,6 +93,19 @@ try {
   assert.equal(await P.AGEING_IN.evaluate((b) => !!db.units[b].ageingIn, D("B")), true); step("deviation driver reaches ageing; a housing without the letter is refused");
   await adm.evaluate(() => TraceCloud.fresh(0, 5000)); await adm.waitForFunction((b) => !!db.units[b], D("B"));
 
+  // Trial at PCBA: the keys save the operator's verdict, with the app's beside it.
+  const Q = P.PCBA, V = async (n) => { await quiet(Q); const s = (await db.q(`select data from docs where id=$1`, [B(n)]))[0].data.stage1; return s && [s.verdict, s.limitVerdict, s.machineStatus, s.measurements.length]; };
+  const feed = async (n, vdc) => { await scan(Q, B(n)); await Q.keyboard.press("Enter"); await Q.keyboard.press("Space"); assert.equal(await Q.evaluate(() => !!pending && !failRowOpen()), true);
+    for (let i = 0; i < 40 && !(await Q.evaluate(() => !!A.captured)); i++) { await Q.evaluate((v) => feedAnalyser(`#AA<+243.4>BB<0.0767>CC<+18.03>DD<0.9639>EE<+49.96>FF<+${v}>GG<+0.4266>HH<+15.55>II<+86.22>KK<1.5967>LL<+18.17>$P`), vdc); await Q.waitForTimeout(50); } };
+  for (const n of [901, 902, 903, 904]) await scan(P.MI, B(n)); await quiet(P.MI);
+  await Q.evaluate(() => { A.connected = true; anCfg().settle = 0.6; setLimit("DA17GG326", "PCBA", "VAC", 220, 250); setLimit("DA17GG326", "PCBA", "VDC", 34, 40); });
+  await feed(901, 36.46); await Q.keyboard.press("Enter"); assert.deepEqual(await V(901), ["PASS", "PASS", "PASS", 11]);
+  await feed(902, 12.5); await Q.keyboard.press("Enter"); assert.deepEqual(await V(902), ["PASS", "FAIL", "PASS", 11]);
+  await feed(903, 36.46); await Q.keyboard.press("Space"); await Q.keyboard.press("1"); assert.deepEqual(await V(903), ["FAIL", "PASS", "PASS", 11]);
+  await feed(904, 12.5); await Q.keyboard.press("Space"); await Q.keyboard.press("1"); assert.deepEqual(await V(904), ["FAIL", "FAIL", "PASS", 11]);
+  await adm.evaluate(() => TraceCloud.fresh(0, 5000)); await adm.waitForFunction((b) => db.units[b] && db.units[b].stage1, B(904));
+  step("PCBA keys: Enter = operator pass, Space = operator fail; app verdict stored beside it");
+
   const idle = { ...stats.api }; await new Promise((r) => setTimeout(r, 5000));
   step("calls in 5 s with 10 open screens idle: " + JSON.stringify(Object.entries(stats.api).map(([k, v]) => [k, v - (idle[k] || 0)]).filter((x) => x[1])));
   await adm.evaluate(() => { el("delFrom").value = "2020-01-01"; el("delTo").value = "2099-01-01"; delRun(); }); await quiet(adm);

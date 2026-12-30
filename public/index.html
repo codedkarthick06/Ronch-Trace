@@ -1501,7 +1501,7 @@ function hhmm(iso){ return iso ? new Date(iso).toLocaleTimeString([], {hour:"2-d
 /* Stamped at build time. The station PCs keep this page open all day, so the
    app asks the server now and then whether a newer build has been published
    rather than relying on anyone remembering to reload after a deploy. */
-var BUILD_ID = "2026-12-31-1200";
+var BUILD_ID = "2026-12-31-1230";
 var UPDATE_SEEN = false, UPDATE_CHECKED = 0;
 
 function checkForUpdate(){
@@ -2310,13 +2310,16 @@ function failButton(){
   showFailCodes();
 }
 
+function operatorDecides(){ return !!station && station.key === "PCBA"; }
+/* A verdict given before the reading is in would be saved without any values.
+   The wait is only the settle time; the hi-pot station is not affected. */
+function readingBusy(){
+  if(!(analyserActive() && A.connected && A.capturing && ["verdict","steps"].indexOf(anCfg().mode) < 0)) return false;
+  notify("wait", "Reading the analyser", "Wait for the values to appear, then give the result.");
+  return true;
+}
 function passButton(){
-  if(!pending) return;
-  /* A Pass pressed before the reading is in would be saved without any values.
-     The wait is only the settle time; the hi-pot station is not affected. */
-  if(analyserActive() && A.connected && A.capturing && ["verdict","steps"].indexOf(anCfg().mode) < 0){
-    return notify("wait", "Reading the analyser", "Wait for the values to appear, then press Pass.");
-  }
+  if(!pending || readingBusy()) return;
   var sug = (typeof suggestedVerdict === "function") ? suggestedVerdict() : null;
   if(sug && sug.verdict === "FAIL"){
     var why = (A.captured.failing && A.captured.failing.length)
@@ -4535,8 +4538,8 @@ function limitVerdictLine(){
     + (fromInstrument ? ''
        : ok ? ' — all ' + c.checked + ' checked parameters in range'
             : ' — out of range: ' + c.failing.join(", "))
-    + '<span style="color:var(--dim);font-size:13px;margin-left:10px">Enter records '
-    + c.limitVerdict + '</span></div>';
+    + '<span style="color:var(--dim);font-size:13px;margin-left:10px">'
+    + (operatorDecides() ? "Operator: Enter = Pass, Space = Fail" : "Enter records " + c.limitVerdict) + '</span></div>';
 }
 
 /* ---- panel ---- */
@@ -6549,6 +6552,14 @@ document.addEventListener("keydown", function(e){
       }
       if(e.key === " "){ e.preventDefault(); return; }
     } else {
+      /* Trial at PCBA: the keys give the operator's own verdict, and the app's
+         verdict is saved beside it. Enter must not simply repeat the app. */
+      if(operatorDecides() && (e.key === "Enter" || e.key === " ")){
+        e.preventDefault();
+        if(e.repeat) return;
+        if(e.key === "Enter") passButton(); else if(!readingBusy()) showFailCodes();
+        return;
+      }
       if(e.key === "Enter"){
         e.preventDefault();
         var sug = (typeof suggestedVerdict === "function") ? suggestedVerdict() : null;
