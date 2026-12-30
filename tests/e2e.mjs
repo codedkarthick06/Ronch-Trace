@@ -70,6 +70,29 @@ try {
   await adm.evaluate(() => new Promise((ok) => allocateCloud("DA17GG326", 12, ok))).then((b) => assert.equal(b.from, 1)); await quiet(adm);
   assert.equal(await adm.evaluate(() => TraceCloud.fresh(0, 5000).then(() => nextSerial("DA17GG326"))), 13); step("QR serials reserved on the server");
 
+  // Deviation letter: labels made from the drop-downs run through the line like any other.
+  await adm.evaluate(() => { el("qrPanel").classList.remove("hide"); renderQr(); });
+  for (const [i, v] of [..."DA1NGG314"].entries()) if (i !== 3) await adm.evaluate(([i, v]) => { el("qrPick" + i).value = v; }, [i, v]);
+  await adm.evaluate(() => { el("qrPick3").value = "7"; el("qrPick4").value = "N"; el("qrPick9").value = "C"; qrPicked(); });
+  assert.equal(await adm.evaluate(() => el("qrPart").value), "DA-17-NG-314-C");
+  assert.match(await adm.evaluate(() => el("qrInfo").textContent), /15 W.*Deviation C/);
+  await adm.evaluate(() => { el("qrQty").value = 2; qrGenerate(); }); await adm.waitForFunction(() => LAST_BATCH && LAST_BATCH.batch.part === "DA17NG314C");
+  assert.deepEqual(await adm.evaluate(() => batchCodes(LAST_BATCH.batch, "both").slice(0, 2).map((x) => x.code)), ["B-DA17NG314C-000001", "E-DA17NG314C-000001"]);
+  await adm.evaluate(() => { el("qrPart").value = "DB-13-FH-513"; qrPickSync(); });
+  assert.equal(await adm.evaluate(() => el("qrPick1").value + el("qrPick8").value + el("qrPick9").value), "B3");
+  assert.deepEqual(await adm.evaluate(() => ["B-DA17NG314C-000001", "BDA17NG314000001", "B-DA17NG314F-000001"].map((x) => { const c = classify(x); return [c.partCode, c.wellFormed]; })),
+    [["DA17NG314C", true], ["DA17NG314", true], ["DA17NG314", false]]);
+  assert.deepEqual(await adm.evaluate(() => { const a = db.ageingMins, l = db.limits; db.ageingMins = { DA17NG314: 45, DA17NG314D: 90 }; db.limits = { DA17NG314: { PCBA: { VAC: { lo: 1, hi: 2 } } } };
+    const r = [ageingMinsFor("DA17NG314C"), ageingMinsFor("DA17NG314D"), !!limitsFor("DA17NG314C", "PCBA"), limitsFor("DB17NG314C", "PCBA")]; db.ageingMins = a; db.limits = l; return r; }), [45, 90, true, null]);
+  await quiet(adm); step("deviation codes built from the drop-downs, standard codes read as before");
+  const D = (k, n = 1, dev = "C") => `${k}-DA17NG314${dev}-00000${n}`;
+  await scan(P.MI, D("B")); await quiet(P.MI); await scan(P.PCBA, D("B")); await pass(P.PCBA); await quiet(P.PCBA);
+  await scan(P.HIPOT, D("B")); assert.match(await scan(P.HIPOT, D("E", 1, "")), /differs on deviation/);
+  await scan(P.HIPOT, D("B")); await scan(P.HIPOT, D("E")); assert.equal(await P.HIPOT.evaluate(() => pending && pending.board), D("B")); await pass(P.HIPOT); await quiet(P.HIPOT);
+  await scan(P.AGEING_IN, D("E")); await quiet(P.AGEING_IN);
+  assert.equal(await P.AGEING_IN.evaluate((b) => !!db.units[b].ageingIn, D("B")), true); step("deviation driver reaches ageing; a housing without the letter is refused");
+  await adm.evaluate(() => TraceCloud.fresh(0, 5000)); await adm.waitForFunction((b) => !!db.units[b], D("B"));
+
   const idle = { ...stats.api }; await new Promise((r) => setTimeout(r, 5000));
   step("calls in 5 s with 10 open screens idle: " + JSON.stringify(Object.entries(stats.api).map(([k, v]) => [k, v - (idle[k] || 0)]).filter((x) => x[1])));
   await adm.evaluate(() => { el("delFrom").value = "2020-01-01"; el("delTo").value = "2099-01-01"; delRun(); }); await quiet(adm);
