@@ -42,6 +42,8 @@
     border-radius:5px;padding:7px 12px;font-size:14px}
   .ghost:hover{color:var(--text)}
   .verdict{flex:1;padding:26px 0;font-size:24px;font-weight:500;border:1px solid;border-radius:6px}
+  .read{background:var(--panel);color:var(--info);border-color:var(--info)}
+  .cancel{background:transparent;color:var(--dim);border-color:var(--line)}
   .pass{background:var(--okd);color:var(--ok);border-color:var(--ok)}
   #verdictRow.idle .verdict{opacity:.3;cursor:not-allowed}
   #verdictRow{margin-bottom:6px}
@@ -1501,7 +1503,7 @@ function hhmm(iso){ return iso ? new Date(iso).toLocaleTimeString([], {hour:"2-d
 /* Stamped at build time. The station PCs keep this page open all day, so the
    app asks the server now and then whether a newer build has been published
    rather than relying on anyone remembering to reload after a deploy. */
-var BUILD_ID = "2026-12-31-1200";
+var BUILD_ID = "2026-12-31-1300";
 var UPDATE_SEEN = false, UPDATE_CHECKED = 0;
 
 function checkForUpdate(){
@@ -1751,6 +1753,9 @@ function absorb(u){
 function runCommand(c){
   if(!station) return;
   var judging = !!pending && stationJudges();
+  if(autoJudges() && c !== "PASS" && c !== "BACK")
+    return pending ? notify("wait", "The limits decide here", "Press Enter to read the driver.") : reject("Not used here", "The limits decide at this station.");
+  if(autoJudges() && c === "BACK") return cancelAutoReading();
   if(c === "PASS"){
     if(!judging) return reject("Nothing to pass", "Scan a driver first, then the PASS card.");
     if(failRowOpen()){ hideFailCodes(); }
@@ -1913,9 +1918,69 @@ function scanPCBA(c){
   if(!u || !u.miLine) return reject("MI Line not completed", c.serial + " must be scanned at MI Line before PCBA testing.");
   if(reworkGate(u, c.serial)) return;
   if(u && u.stage1 && u.stage1.verdict === "PASS") return reject("Already passed PCBA", c.serial + " passed at " + hhmm(u.stage1.at) + ". Send it to hi-pot.");
+  var gap = limitsGap(classify(c.serial).partCode, "PCBA");
+  if(gap) return reject("Test limits missing", prettyPart(classify(c.serial).partCode) + ": " + gap
+    + " Ask the supervisor to enter them under Limits.");
+  if(!A.connected) return reject("Analyser not connected", "Click Connect analyser at the bottom of this screen, then scan " + c.serial + " again.");
   pending = {board:c.serial, retest: !!(u && u.stage1) || !!u.repairCount};
-  waiting(pending.retest ? "Retest — record the result" : "Board ready — record the result", c.serial);
-  maybeStartCapture();
+  A.captured = null; A.capturing = false; clearTimeout(A.captureTimer);
+  waiting(pending.retest ? "Retest — start the reading" : "Board ready — start the reading",
+    c.serial + " · put this board on the tester, then press Enter");
+}
+
+/* ---------- the limits give the verdict, not the operator ----------
+   At these stations the operator only starts the reading. The averaged input
+   and output values are compared with the limits, and that result is saved. */
+var AUTO_JUDGE = ["PCBA"];
+function autoJudges(){ return !!station && AUTO_JUDGE.indexOf(station.key) >= 0; }
+
+/* What is still missing before a model can be judged; "" when nothing is.
+   A limit on one side only would pass a driver whose other side is dead. */
+function limitsGap(part, st){
+  var L = limitsFor(part, st) || {};
+  var codes = Object.keys(L).filter(function(k){ return L[k] && (L[k].lo !== null || L[k].hi !== null); });
+  var has = function(side){ return codes.some(function(k){ return measSide(k) === side; }); };
+  if(!codes.length) return "no limits are set.";
+  if(!has("INPUT")) return "no input limit is set.";
+  if(!has("OUTPUT")) return "no output limit is set.";
+  return "";
+}
+function startAutoReading(){
+  if(!pending || A.capturing) return;
+  if(!A.connected) return noResult("the analyser is not connected.");
+  A.captured = null;
+  waiting("Reading the driver…", pending.board + " · keep it running, do not remove it");
+  startAnalyserCapture();
+}
+function noResult(why){
+  A.captured = null; A.capturing = false;
+  beep("bad"); banner("wait", "No result recorded", (pending ? pending.board + " · " : "") + why + " Press Enter to read again.");
+  render();
+}
+function finishAutoReading(board, mark){
+  if(!pending || pending.board !== board || !autoJudges()) { A.capturing = false; return renderAnalyser(); }
+  // Only readings taken after Enter count: older ones belong to the previous driver.
+  var snap = A.samples.some(function(x){ return x.at >= mark; }) ? averageSamples(anCfg().samples, mark) : null;
+  if(!snap) return noResult("the tester sent no readings.");
+  var part = classify(board).partCode, gap = limitsGap(part, station.key), L = limitsFor(part, station.key) || {};
+  if(gap) return noResult(gap);
+  var missing = Object.keys(L).filter(function(k){
+    return (L[k].lo !== null || L[k].hi !== null) && !snap.measurements.some(function(m){ return m.code === k; }); });
+  if(missing.length) return noResult("the tester did not send " + missing.map(function(k){ return MEAS_LABEL[k] || k; }).join(", ") + ".");
+  A.captured = applyLimits(snap, part, station.key); A.capturing = false;
+  var sug = suggestedVerdict();
+  var bad = A.captured.measurements.filter(function(m){ return m.ok === false; }).map(function(m){
+    return (MEAS_LABEL[m.code] || m.code) + " " + m.value + (m.unit ? " " + m.unit : "")
+      + " (limit " + (m.lo === null ? "up to " + m.hi : m.hi === null ? "at least " + m.lo : m.lo + " to " + m.hi) + ")"; }).join(" · ");
+  recordVerdict(sug.verdict, sug.failCode, true);
+  if(bad) banner("bad", "FAIL — send to rework", board + " · " + bad);
+  else banner("ok", "PASS — send to hi-pot", board + " · all " + snap.checked + " checked values within limits");
+}
+function cancelAutoReading(){
+  if(!pending) return;
+  var b = pending.board;
+  pending = null; A.captured = null; A.capturing = false; clearTimeout(A.captureTimer);
+  banner("idle", "Cancelled — nothing recorded", b + " still needs PCBA testing."); render(); focusScan();
 }
 
 function armPairTimeout(){
@@ -2298,6 +2363,7 @@ function blankUnit(board){
 
 function failButton(){
   if(!pending) return;
+  if(autoJudges()) return cancelAutoReading();
   var sug = suggestedVerdict();
   if(sug && sug.verdict === "FAIL") return recordVerdict("FAIL", sug.failCode || "LIMIT");
   if(sug && sug.verdict === "PASS"){
@@ -2312,6 +2378,7 @@ function failButton(){
 
 function passButton(){
   if(!pending) return;
+  if(autoJudges()) return startAutoReading();
   /* A Pass pressed before the reading is in would be saved without any values.
      The wait is only the settle time; the hi-pot station is not affected. */
   if(analyserActive() && A.connected && A.capturing && ["verdict","steps"].indexOf(anCfg().mode) < 0){
@@ -2331,10 +2398,12 @@ function passButton(){
   recordVerdict("PASS");
 }
 
-function recordVerdict(verdict, failCode){
+function recordVerdict(verdict, failCode, byLimits){
   if(!pending) return;
+  if(autoJudges() && !byLimits) return;      // no key, card or button may decide here
   var u = db.units[pending.board] || (db.units[pending.board] = blankUnit(pending.board));
   var entry = {verdict:verdict, at:now(), operator:operator, station:station.key, failCode:failCode || null};
+  if(byLimits) entry.decidedBy = "limits";
   if(analyserActive() && A.captured){
     entry.measurements = A.captured.measurements;
     entry.readingAt    = A.captured.at;
@@ -2388,7 +2457,7 @@ function currentFailCodes(){
 function failRowOpen(){ return !el("failRow").classList.contains("hide"); }
 
 function showFailCodes(){
-  if(!pending || !stationJudges()) return;
+  if(!pending || !stationJudges() || autoJudges()) return;
   hide("verdictRow"); show("failRow");
   var list = currentFailCodes();
   el("failCodes").innerHTML = "";
@@ -3692,6 +3761,7 @@ function throttledAnalyserRender(){
 
 /* ---- capture ---- */
 function maybeStartCapture(){
+  if(autoJudges()) return;
   if(analyserActive() && A.connected) startAnalyserCapture();
 }
 
@@ -3741,7 +3811,9 @@ function startAnalyserCapture(){
     }, Math.max(5, anCfg().settle) * 1000);
     return;
   }
+  var autoBoard = autoJudges() && pending ? pending.board : null;
   A.captureTimer = setTimeout(function(){
+    if(autoBoard) return finishAutoReading(autoBoard, mark);
     A.captured = averageSamples(anCfg().samples, mark);
     if(A.captured && pending) A.captured = applyLimits(A.captured, classify(pending.board).partCode, station.key);
     A.capturing = false;
@@ -3800,6 +3872,10 @@ async function tryAutoReconnect(){
 function paintSuggestion(){
   var bp = el("btnPass"), bf = el("btnFail");
   if(!bp || !bf) return;
+  var auto = autoJudges(), key = function(k){ return ' <span style="font-size:13px;opacity:.75">' + k + '</span>'; };
+  bp.innerHTML = (auto ? "Start reading" : "Pass") + key("Enter");
+  bf.innerHTML = (auto ? "Cancel, no result" : "Fail") + key("Space");
+  if(auto){ bp.className = "verdict read"; bf.className = "verdict cancel"; return; }
   bp.className = "verdict pass"; bf.className = "verdict fail";
   var sug = (typeof suggestedVerdict === "function") ? suggestedVerdict() : null;
   if(!pending || !sug) return;
@@ -4433,7 +4509,7 @@ function clearLimitsVariant(){
   delete db.limits[v][st];
   if(!Object.keys(db.limits[v]).length) delete db.limits[v];
   save(); renderLimits(true);
-  notify("wait","Limits cleared", v + " has no limits — the operator decides for this variant.");
+  notify("wait","Limits cleared", v + (AUTO_JUDGE.indexOf(st) >= 0 ? " cannot be tested here until limits are entered." : " has no limits — the operator decides for this variant."));
 }
 function copyLimitsFrom(){
   var to = el("limVariant").value;
@@ -4504,7 +4580,8 @@ function renderLimits(rebuild, pick){
       + '</tr></thead><tbody>' + rowsHtml + '</tbody></table>'
       + '<div class="muted" style="font-size:12px;margin-top:10px">'
       + 'Blank means that bound is not checked. A parameter with both blank is ignored entirely. '
-      + 'A variant with no limits falls back to the operator deciding.'
+      + 'At PCBA testing the limits give the verdict: a model needs at least one input and one output limit, or it cannot be tested. '
+      + 'At other stations a variant with no limits falls back to the operator deciding.'
       + (deviationOf(part) ? '<br>' + (Object.keys(L).length
           ? 'This deviation is judged only by the limits above, not by the standard driver\'s.'
           : 'This deviation has no limits of its own here, so the standard driver\'s (' + prettyPart(basePart(part))
@@ -4572,7 +4649,7 @@ function renderAnalyser(){
     + (A.connected
         ? '<button class="ghost" onclick="disconnectAnalyser()">Disconnect</button>'
         : '<button class="ghost" style="color:var(--info);border-color:var(--info)" onclick="connectAnalyser()">Connect analyser</button>')
-    + (A.connected && pending ? '<button class="ghost" onclick="startAnalyserCapture()">Re-capture</button>' : '')
+    + (A.connected && pending ? '<button class="ghost" onclick="autoJudges() ? startAutoReading() : startAnalyserCapture()">' + (autoJudges() ? "Start reading" : "Re-capture") + '</button>' : '')
     + '</div>';
 
   /* A multi-step tester is read step by step, so the operator can see which
@@ -5336,7 +5413,7 @@ function reportSheets(units){
   });
   codes.sort(measOrder);
   var pcba = stageSheet("STAGE 2 - PCBA TESTING",
-    ["Board ID","Part Code","Model","Operator Verdict","Limit Verdict","Machine Verdict","Agree",
+    ["Board ID","Part Code","Model","Verdict","Limit Verdict","Machine Verdict","Agree",
      "Out of Limits","Tested At","Operator","Fail Code","Retests"]
       .concat(codes.map(function(c){ return measHead(c, mUnits[c]); }))
       .concat(["Samples Averaged","Analyser Raw"]),
@@ -6245,6 +6322,7 @@ function render(){
   if(stationJudges() && el("failRow").classList.contains("hide") && el("repRow").classList.contains("hide")) show("verdictRow");
   else hide("verdictRow");
   el("verdictRow").classList.toggle("idle", !canJudge);
+  if(typeof paintSuggestion === "function") paintSuggestion();
   if(!canJudge) hide("failRow");
 
   if(typeof renderAnalyser === "function") renderAnalyser();
@@ -6549,6 +6627,10 @@ document.addEventListener("keydown", function(e){
       }
       if(e.key === " "){ e.preventDefault(); return; }
     } else {
+      if(autoJudges()){
+        if(e.key === "Enter"){ e.preventDefault(); if(!e.repeat) startAutoReading(); return; }
+        if(e.key === " " || e.key === "Escape"){ e.preventDefault(); cancelAutoReading(); return; }
+      }
       if(e.key === "Enter"){
         e.preventDefault();
         var sug = (typeof suggestedVerdict === "function") ? suggestedVerdict() : null;
