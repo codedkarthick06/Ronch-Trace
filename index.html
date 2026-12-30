@@ -1037,6 +1037,7 @@ function flushSync(){
     if(busy) setSync("busy", "Saving " + busy + "…"); else if(CLOUD.status !== "ok") setSync("ok", onlineText());
     return;
   }
+  if(!Object.keys(INFLIGHT).length) SAVE_PROGRESS_AT = Date.now();
   ops.forEach(function(o){ INFLIGHT[o[4] + "|" + o[2]] = (o[0] === "del" ? "\u0000del" : o[5]); });
   setSync("busy", "Saving " + Object.keys(INFLIGHT).length + "…");
   var left = 0;
@@ -1049,6 +1050,7 @@ function flushSync(){
       });
       left++;
       batch.commit().then(function(){
+        SAVE_PROGRESS_AT = Date.now();
         part.forEach(function(o){
           var key = o[4] + "|" + o[2];
           if(INFLIGHT[key] === (o[0] === "del" ? "\u0000del" : o[5])) delete INFLIGHT[key];
@@ -1095,6 +1097,24 @@ function showSaveError(e){
     + '<div class="muted" style="font-size:12px;margin-top:6px">' + msg.replace(/</g, "&lt;") + '</div>'
     + '<div style="margin-top:8px"><button class="ghost" onclick="hideSaveError();flushSync()">Try again</button></div>';
 }
+/* When the daily limit is used up Firebase does not report an error: its library
+   keeps retrying and the save simply never finishes. So a save that makes no
+   progress for a while is reported here. The scans stay queued on this PC. */
+var SAVE_PROGRESS_AT = 0, STUCK_MS = 20000;
+function checkStuckSave(){
+  var n = Object.keys(INFLIGHT).length, b = document.getElementById("saveErrBar");
+  if(b && b.dataset.stuck && (!n || Date.now() - SAVE_PROGRESS_AT < STUCK_MS)){ b.remove(); b = null; }
+  if(!n || b || Date.now() - SAVE_PROGRESS_AT < STUCK_MS) return;
+  showSaveError("");
+  b = document.getElementById("saveErrBar"); b.dataset.stuck = "1";
+  b.innerHTML = '<b style="color:var(--bad)">Scans on this PC are not reaching the other stations</b><br>'
+    + n + (n === 1 ? " record is" : " records are") + " waiting to be saved. "
+    + (navigator.onLine
+        ? "Most likely the Firebase daily limit is used up, or the internet is blocked. Tell the supervisor."
+        : "This PC has no internet connection.")
+    + " They are kept on this PC and go up by themselves later. Do not clear the browser data.";
+}
+setInterval(checkStuckSave, 5000);
 function hideSaveError(){ var b = document.getElementById("saveErrBar"); if(b) b.remove(); }
 
 /* A packed unit whose record is safely written is dropped from memory.
@@ -1498,7 +1518,7 @@ function hhmm(iso){ return iso ? new Date(iso).toLocaleTimeString([], {hour:"2-d
 /* Stamped at build time. The station PCs keep this page open all day, so the
    app asks the server now and then whether a newer build has been published
    rather than relying on anyone remembering to reload after a deploy. */
-var BUILD_ID = "2026-12-29-1500";
+var BUILD_ID = "2026-12-30-1100";
 var UPDATE_SEEN = false, UPDATE_CHECKED = 0;
 
 function checkForUpdate(){
@@ -3278,6 +3298,15 @@ async function readAnalyserLoop(){
 
 function feedAnalyser(chunk){
   A.partial += chunk;
+
+  /* The DTM-1's frame (#AA<+243.4>BB<0.0767>...) cannot be mistaken for anything
+     else, so a wrong line format is corrected instead of losing the readings. */
+  if(anCfg().mode !== "dtm1" && /#AA<[^<>]*>BB<[^<>]*>/.test(A.partial)){
+    var dc = anCfg(), dd = STATION_AN_DEFAULTS.PCBA;
+    dc.mode = "dtm1"; dc.settle = Math.max(dc.settle, dd.settle); dc.samples = Math.max(dc.samples, dd.samples);
+    save(); savePC();
+    if(A.capturing) startAnalyserCapture();
+  }
 
   if(anCfg().mode === "verdict"){
     var vlines = A.partial.split(/\r\n|\r|\n/);
