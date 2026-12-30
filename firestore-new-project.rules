@@ -1,0 +1,24 @@
+rules_version = '2';
+// Ronch Trace ONLY, for its own new Firebase project.
+// Do NOT publish this in the ronch-crm project: it has no Ronch CRM (pf_*)
+// rules, so Ronch CRM would stop working there. That project uses firestore.rules.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Only the three app logins on the ronch-floor.app domain get in:
+    // production@, quality@ and admin@ronch-floor.app.
+    function login() { return request.auth.token.email; }
+    function user(name) {
+      return request.auth != null && login() == name + '@ronch-floor.app';
+    }
+    function floor()   { return user('admin') || user('production'); }
+    function quality() { return floor() || user('quality'); }
+
+    match /tr_units/{id}   { allow read: if quality(); allow write: if floor(); }
+    match /tr_enc/{id}     { allow read: if quality(); allow write: if floor(); }
+    match /tr_boxes/{id}   { allow read: if quality(); allow write: if floor(); }
+    match /tr_batches/{id} { allow read: if quality(); allow write: if floor(); }
+    match /tr_meta/{id}    { allow read: if quality(); allow write: if floor(); }
+    match /tr_limits/{id}  { allow read, write: if quality(); }
+  }
+}
