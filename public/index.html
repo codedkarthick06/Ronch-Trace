@@ -1503,7 +1503,7 @@ function hhmm(iso){ return iso ? new Date(iso).toLocaleTimeString([], {hour:"2-d
 /* Stamped at build time. The station PCs keep this page open all day, so the
    app asks the server now and then whether a newer build has been published
    rather than relying on anyone remembering to reload after a deploy. */
-var BUILD_ID = "2027-01-01-1000";
+var BUILD_ID = "2027-01-01-1100";
 var UPDATE_SEEN = false, UPDATE_CHECKED = 0;
 
 function checkForUpdate(){
@@ -3466,6 +3466,17 @@ var LIMIT_STATIONS = ["PCBA", "HIPOT", "FINAL"];
 function paramsFor(st){ return STATION_PARAMS[st] || DTM_PARAMS; }
 var PARAM_LIST = DTM_PARAMS;
 
+/* Which bounds may be set at PCBA. "none": read and stored, never judged (the
+   drivers take 90-320 V AC). Anything not named here may have both. */
+var PCBA_BOUNDS = {VAC:"none", FREQ:"none", VA:"none", VTHD:"none", PF:"min", EFF:"min", ATHD:"max"};
+function boundAllowed(st, code, side){
+  var b = st === "PCBA" ? PCBA_BOUNDS[code] : null;
+  return !b || b === side;
+}
+function boundNote(st, code){
+  return {none:"read only", min:"minimum only", max:"maximum only"}[st === "PCBA" ? PCBA_BOUNDS[code] : ""] || "";
+}
+
 /* ---- the DTM-1's own limit sheet ----
    The DTM-1 keeps limits per model ("50W 700mA"), not per part code. The same
    sheet is loaded here and stored under the model name, so every driver of that
@@ -3504,6 +3515,8 @@ function parseDtmSheet(text){
     DTM_SHEET.forEach(function(c){
       var lo = f[at(c[0] + "-Lo")] || "", hi = f[at(c[0] + "-Hi")] || "";
       if(lo === "" && hi === "") return;
+      if((lo !== "" && !boundAllowed("PCBA", c[1], "min")) || (hi !== "" && !boundAllowed("PCBA", c[1], "max")))
+        err = err || k + ": " + MEAS_LABEL[c[1]] + " is " + boundNote("PCBA", c[1]) + ". Empty the other " + c[0] + " cells in the sheet.";
       var L = lo === "" ? null : Number(lo), H = hi === "" ? null : Number(hi);
       if((L !== null && !isFinite(L)) || (H !== null && !isFinite(H)) || (L !== null && H !== null && L > H))
         err = err || k + ": check " + c[0] + " (" + lo + " to " + hi + ").";
@@ -3567,6 +3580,8 @@ function setLimit(part, st, code, lo, hi){
   if(!db.limits[part][st]) db.limits[part][st] = {};
   var L = (lo === "" || lo === null || lo === undefined) ? null : Number(lo);
   var H = (hi === "" || hi === null || hi === undefined) ? null : Number(hi);
+  if(!boundAllowed(st, code, "min")) L = null;
+  if(!boundAllowed(st, code, "max")) H = null;
   if(L === null && H === null) delete db.limits[part][st][code];
   else db.limits[part][st][code] = {lo:isFinite(L) ? L : null, hi:isFinite(H) ? H : null};
   if(!Object.keys(db.limits[part][st]).length) delete db.limits[part][st];
@@ -3588,6 +3603,7 @@ function applyLimits(snap, part, st){
   snap.checked = 0;
   (snap.measurements || []).forEach(function(m){
     var lim = L && L[m.code];
+    if(lim) lim = {lo:boundAllowed(st, m.code, "min") ? lim.lo : null, hi:boundAllowed(st, m.code, "max") ? lim.hi : null};
     if(!lim || (lim.lo === null && lim.hi === null)){ m.lo = null; m.hi = null; m.ok = null; return; }
     m.lo = lim.lo; m.hi = lim.hi;
     m.ok = !((lim.lo !== null && m.value < lim.lo) || (lim.hi !== null && m.value > lim.hi));
@@ -3646,6 +3662,8 @@ function importLimitsCsv(text){
     var ok = paramsFor(st).some(function(pm){ return pm.code === code; });
     if(!ok){ skipped++; return; }
     var lo = f[3], hi = f.length > 4 ? f[4] : "";
+    if(!boundAllowed(st, code, "min")) lo = "";
+    if(!boundAllowed(st, code, "max")) hi = "";
     if(lo === "" && hi === ""){ skipped++; return; }
     if((lo !== "" && !isFinite(Number(lo))) || (hi !== "" && !isFinite(Number(hi)))){ skipped++; return; }
     setLimit(part, st, code, lo, hi);
@@ -4564,20 +4582,23 @@ function renderLimits(rebuild, pick){
   }
   var part = sel.value, st = el("limStation").value, L = (db.limits[part] && db.limits[part][st]) || {};
   var rowsHtml = paramsFor(st).map(function(pm){
-    var l = L[pm.code] || {lo:null, hi:null};
+    var l = L[pm.code] || {lo:null, hi:null}, note = boundNote(st, pm.code);
+    var off = function(side){ return boundAllowed(st, pm.code, side) ? "" : ' disabled placeholder="—"'; };
+    l = {lo:off("min") ? null : l.lo, hi:off("max") ? null : l.hi};
     var on = (l.lo !== null && l.lo !== undefined) || (l.hi !== null && l.hi !== undefined);
     return '<tr>'
       + '<td style="padding:5px 8px"><span class="mono">' + pm.code + '</span>'
       +   '<span class="muted" style="font-size:12px;margin-left:8px">' + pm.label + '</span></td>'
       + '<td style="padding:5px 8px;color:var(--faint);font-size:12px">' + (pm.unit || "—") + '</td>'
       + '<td style="padding:5px 8px"><input class="small" style="width:100px" type="number" step="any" id="lo_' + pm.code + '"'
-      +   ' value="' + (l.lo === null || l.lo === undefined ? "" : l.lo) + '"'
+      +   ' value="' + (l.lo === null || l.lo === undefined ? "" : l.lo) + '"' + off("min")
       +   ' onchange="saveLimitRow(\'' + pm.code + '\')"></td>'
       + '<td style="padding:5px 8px"><input class="small" style="width:100px" type="number" step="any" id="hi_' + pm.code + '"'
-      +   ' value="' + (l.hi === null || l.hi === undefined ? "" : l.hi) + '"'
+      +   ' value="' + (l.hi === null || l.hi === undefined ? "" : l.hi) + '"' + off("max")
       +   ' onchange="saveLimitRow(\'' + pm.code + '\')"></td>'
       + '<td style="padding:5px 8px;color:' + (on ? "var(--ok)" : "var(--faint)") + ';font-size:12px">'
-      +   (on ? "checked" : "not checked") + '</td></tr>';
+      +   (on ? "checked" : note === "read only" ? note : "not checked")
+      +   (note && note !== "read only" ? ' · ' + note : '') + '</td></tr>';
   }).join("");
   if(part && !paramsFor(st).length){
     el("limTable").innerHTML = '<div class="muted" style="padding:20px 0;font-size:14px">'

@@ -98,7 +98,7 @@ try {
   const feed = async (n, vdc) => { await scan(Q, B(n)); await Q.keyboard.press("Enter"); await Q.keyboard.press("Space"); assert.equal(await Q.evaluate(() => !!pending && !failRowOpen()), true);
     for (let i = 0; i < 40 && !(await Q.evaluate(() => !!A.captured)); i++) { await Q.evaluate((v) => feedAnalyser(`#AA<+243.4>BB<0.0767>CC<+18.03>DD<0.9639>EE<+49.96>FF<+${v}>GG<+0.4266>HH<+15.55>II<+86.22>KK<1.5967>LL<+18.17>$P`), vdc); await Q.waitForTimeout(50); } };
   for (const n of [901, 902, 903, 904]) await scan(P.MI, B(n)); await quiet(P.MI);
-  await Q.evaluate(() => { A.connected = true; anCfg().settle = 0.6; setLimit("DA17GG326", "PCBA", "VAC", 220, 250); setLimit("DA17GG326", "PCBA", "VDC", 34, 40); });
+  await Q.evaluate(() => { A.connected = true; anCfg().settle = 0.6; setLimit("DA17GG326", "PCBA", "VAC", 1, 2); setLimit("DA17GG326", "PCBA", "PAC", 10, 25); setLimit("DA17GG326", "PCBA", "VDC", 34, 40); });
   await feed(901, 36.46); await Q.keyboard.press("Enter"); assert.deepEqual(await V(901), ["PASS", "PASS", null, 12]);
   await feed(902, 12.5); await Q.keyboard.press("Enter"); assert.deepEqual(await V(902), ["PASS", "FAIL", null, 12]);
   await feed(903, 36.46); await Q.keyboard.press("Space"); await Q.keyboard.press("1"); assert.deepEqual(await V(903), ["FAIL", "PASS", null, 12]);
@@ -109,13 +109,16 @@ try {
   // The DTM-1's own limit sheet, loaded as a file by one PC and used by another.
   const cols = ["AC-Volt", "AC-Amps", "AC-Watt", "AC-PF", "AC-Freq", "AC-VA", "AC-THDV", "AC-THDA", "DC-V", "DC-A", "DC-W", "DC-Eff"];
   const sheet = (...rows) => ["Hardware Location,Model Name," + cols.map((c) => c + "-Lo," + c + "-Hi").join(","), ...rows, "", "01-02-2026,10:00:00,75W,,,PASS,238.8,0,0,0,50.01,0,5,0,0,0,0,0,"].join("\r\n");
-  const row75 = "1,75W 700mA,,,0.01,0.4,,,0.95,,,,,20,,,,,30,36,,,,,,";
+  const row75 = "1,75W 700mA,,,0.01,0.4,,,0.95,,,,,,,,,20,30,36,,,,,,";
   const load = async (t, want) => { await adm.evaluate(() => { el("limitsPanel").classList.remove("hide"); }); await adm.setInputFiles("#limSheet", { name: "s.csv", mimeType: "text/csv", buffer: Buffer.from(t) }); await adm.waitForFunction(want); };
   await adm.evaluate(() => { window.said = ""; const n = notify; notify = (a, b, c) => { window.said = b + " | " + c; return n(a, b, c); }; });
   await load(sheet(row75, "2,35W 700mA,,,,,30,40,,,,,,,,,,,,,,,,,,"), () => db.limits["35W 700mA"]); await quiet(adm);
   assert.deepEqual(await adm.evaluate(() => [db.limits["75W 700mA"].PCBA, dtmModel("DA17GG326"), dtmModel("DB17GG511C"), dtmModel("DA17DG314"), dtmModel("DA17GC326"), !!(limitsFor("DA17GG326", "FINAL"))]),
-    [{ IAC: { lo: 0.01, hi: 0.4 }, PF: { lo: 0.95, hi: null }, VA: { lo: null, hi: 20 }, VDC: { lo: 30, hi: 36 } }, "75W 700mA", "75W 700mA", "35W 700mA", null, false]);
-  await load(sheet("1,75W 700mA,9,1" + ",".repeat(22)), () => /not loaded.*AC-Volt/.test(window.said)); await load("a,b", () => /not loaded.*Model Name/.test(window.said));
+    [{ IAC: { lo: 0.01, hi: 0.4 }, PF: { lo: 0.95, hi: null }, ATHD: { lo: null, hi: 20 }, VDC: { lo: 30, hi: 36 } }, "75W 700mA", "75W 700mA", "35W 700mA", null, false]);
+  await load(sheet("1,75W 700mA,,,9,1" + ",".repeat(20)), () => /not loaded.*AC-Amps/.test(window.said)); await load("a,b", () => /not loaded.*Model Name/.test(window.said));
+  for (const [n, c] of [["Input voltage", 2], ["Frequency", 10], ["Apparent power", 13], ["Voltage THD", 15], ["Power factor", 9], ["Efficiency", 25], ["Current THD", 16]]) {
+    const f = Array(26).fill(""); f[0] = "1"; f[1] = "75W 700mA"; f[c] = "5"; await adm.evaluate(() => { window.said = ""; }); await load(sheet(f.join(",")), () => window.said); assert.match(await adm.evaluate(() => window.said), new RegExp("not loaded.*" + n + " is (read|minimum|maximum) only")); }
+  assert.deepEqual(await adm.evaluate(() => { el("limStation").value = "PCBA"; renderLimits(true, "75W 700mA"); return ["VAC", "FREQ", "VA", "VTHD", "PF", "EFF", "ATHD", "PAC"].map((c) => [el("lo_" + c).disabled, el("hi_" + c).disabled].map(Number).join("")); }), ["11", "11", "11", "11", "01", "01", "10", "00"]);
   assert.equal(await adm.evaluate(() => Object.keys(db.limits).filter(dtmKey).length), 2);
   await load(sheet(row75), () => !db.limits["35W 700mA"]); await quiet(adm);
   assert.deepEqual((await db.q(`select id from docs where col='limits' and not deleted and id like '%mA' order by 1`)).map((x) => x.id), ["75W 700mA"]);
