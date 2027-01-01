@@ -99,10 +99,10 @@ try {
     for (let i = 0; i < 40 && !(await Q.evaluate(() => !!A.captured)); i++) { await Q.evaluate((v) => feedAnalyser(`#AA<+243.4>BB<0.0767>CC<+18.03>DD<0.9639>EE<+49.96>FF<+${v}>GG<+0.4266>HH<+15.55>II<+86.22>KK<1.5967>LL<+18.17>$P`), vdc); await Q.waitForTimeout(50); } };
   for (const n of [901, 902, 903, 904]) await scan(P.MI, B(n)); await quiet(P.MI);
   await Q.evaluate(() => { A.connected = true; anCfg().settle = 0.6; setLimit("DA17GG326", "PCBA", "VAC", 220, 250); setLimit("DA17GG326", "PCBA", "VDC", 34, 40); });
-  await feed(901, 36.46); await Q.keyboard.press("Enter"); assert.deepEqual(await V(901), ["PASS", "PASS", "PASS", 12]);
-  await feed(902, 12.5); await Q.keyboard.press("Enter"); assert.deepEqual(await V(902), ["PASS", "FAIL", "PASS", 12]);
-  await feed(903, 36.46); await Q.keyboard.press("Space"); await Q.keyboard.press("1"); assert.deepEqual(await V(903), ["FAIL", "PASS", "PASS", 12]);
-  await feed(904, 12.5); await Q.keyboard.press("Space"); await Q.keyboard.press("1"); assert.deepEqual(await V(904), ["FAIL", "FAIL", "PASS", 12]);
+  await feed(901, 36.46); await Q.keyboard.press("Enter"); assert.deepEqual(await V(901), ["PASS", "PASS", null, 12]);
+  await feed(902, 12.5); await Q.keyboard.press("Enter"); assert.deepEqual(await V(902), ["PASS", "FAIL", null, 12]);
+  await feed(903, 36.46); await Q.keyboard.press("Space"); await Q.keyboard.press("1"); assert.deepEqual(await V(903), ["FAIL", "PASS", null, 12]);
+  await feed(904, 12.5); await Q.keyboard.press("Space"); await Q.keyboard.press("1"); assert.deepEqual(await V(904), ["FAIL", "FAIL", null, 12]);
   await adm.evaluate(() => TraceCloud.fresh(0, 5000)); await adm.waitForFunction((b) => db.units[b] && db.units[b].stage1, B(904));
   step("PCBA keys: Enter = operator pass, Space = operator fail; app verdict stored beside it");
 
@@ -122,8 +122,15 @@ try {
   await Q.evaluate(() => TraceCloud.fresh(0, 5000)); await Q.waitForFunction(() => db.limits["75W 700mA"] && !db.limits["35W 700mA"]);
   await scan(P.MI, B(905)); await quiet(P.MI); await feed(905, 36.46); // inside the part code's own 34-40, outside the DTM-1's 30-36
   assert.deepEqual(await Q.evaluate(() => [A.captured.limitVerdict, A.captured.model, A.captured.failing, A.captured.measurements.find((m) => m.code === "VA").value]), ["FAIL", "75W 700mA", ["VDC"], 18.6688]);
-  await Q.keyboard.press("Space"); await Q.keyboard.press("1"); assert.deepEqual(await V(905), ["FAIL", "FAIL", "PASS", 12]);
-  await adm.evaluate(() => TraceCloud.fresh(0, 5000)); await adm.waitForFunction((b) => db.units[b] && db.units[b].stage1, B(905)); step("the DTM-1 limit sheet is loaded as it is and judges every driver of that model at PCBA");
+  await Q.keyboard.press("Space"); await Q.keyboard.press("1"); assert.deepEqual(await V(905), ["FAIL", "FAIL", null, 12]);
+  // A model without limits: the DTM-1's own PASS must not stand in for a verdict.
+  await scan(P.MI, "B-DA17CC314-000001"); await quiet(P.MI); await Q.evaluate(() => TraceCloud.fresh(0, 5000));
+  await Q.evaluate(() => { feedAnalyser("#AA<+243.4>BB<0.0767>FF<+36.4>GG<+0.4>$P"); renderAnalyser(); });
+  assert.ok(await Q.evaluate(() => A.live && A.machineStatus === "PASS" && !/Machine says/.test(el("analyserPanel").textContent)));
+  await scan(Q, "B-DA17CC314-000001"); for (let i = 0; i < 40 && !(await Q.evaluate(() => !!A.captured)); i++) { await Q.evaluate(() => feedAnalyser("#AA<+243.4>BB<0.0767>FF<+36.4>GG<+0.4>$P")); await Q.waitForTimeout(50); }
+  assert.deepEqual(await Q.evaluate(() => [A.captured.limitVerdict, A.captured.machineStatus, suggestedVerdict()]), [null, null, null]);
+  await Q.keyboard.press("Enter"); await quiet(Q);
+  await adm.evaluate(() => TraceCloud.fresh(0, 5000)); await adm.waitForFunction((b) => db.units[b] && db.units[b].stage1 && (db.units["B-DA17CC314-000001"] || {}).stage1, B(905)); step("the DTM-1 limit sheet is loaded as it is and judges every driver of that model at PCBA");
 
   const idle = { ...stats.api }; await new Promise((r) => setTimeout(r, 5000));
   step("calls in 5 s with 10 open screens idle: " + JSON.stringify(Object.entries(stats.api).map(([k, v]) => [k, v - (idle[k] || 0)]).filter((x) => x[1])));

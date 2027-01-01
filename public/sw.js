@@ -1,7 +1,7 @@
 // Ronch Traceability · offline shell (network first, cache as fallback).
 // The app must keep working at the bench when the network drops, so the page
 // itself is cached. The shared records are kept by cloud.js, not here.
-const CACHE = "ronch-trace-v30";
+const CACHE = "ronch-trace-v31";
 const SHELL = ["./", "index.html", "dual.html", "app-config.js", "cloud.js", "manifest.json",
                "icons/icon-192.png", "icons/icon-512.png"];
 

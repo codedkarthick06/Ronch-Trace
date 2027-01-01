@@ -599,7 +599,7 @@
         <button class="ghost" onclick="addLimitVariant()">Add variant</button>
         <button class="ghost" onclick="copyLimitsFrom()">Copy from…</button>
         <div style="flex:1"></div>
-        <button class="ghost" style="color:var(--info);border-color:var(--info)" onclick="el('limSheet').click()">Load DTM-1 sheet</button>
+        <button class="ghost" style="color:var(--info);border-color:var(--info)" onclick="el('limSheet').click()">Load limit sheet</button>
         <input id="limSheet" type="file" accept=".csv,text/csv" class="hide" onchange="pickDtmSheet(this)">
         <button class="ghost" onclick="exportLimits()">Export CSV</button>
         <button class="ghost" onclick="toggleLimitsImport()">Bulk paste</button>
@@ -1503,7 +1503,7 @@ function hhmm(iso){ return iso ? new Date(iso).toLocaleTimeString([], {hour:"2-d
 /* Stamped at build time. The station PCs keep this page open all day, so the
    app asks the server now and then whether a newer build has been published
    rather than relying on anyone remembering to reload after a deploy. */
-var BUILD_ID = "2027-01-01-0900";
+var BUILD_ID = "2027-01-01-1000";
 var UPDATE_SEEN = false, UPDATE_CHECKED = 0;
 
 function checkForUpdate(){
@@ -3491,7 +3491,7 @@ function parseDtmSheet(text){
     return l.split(/[,;\t]/).map(function(x){ return x.trim().replace(/^"|"$/g, ""); }); });
   var norm = function(x){ return x.toLowerCase().replace(/[^a-z]/g, ""); };
   var h = lines.findIndex(function(f){ return f.some(function(x){ return norm(x) === "modelname"; }); });
-  if(h < 0) return {error:"This is not the DTM-1 limit sheet: there is no Model Name column. Save it from Excel as CSV."};
+  if(h < 0) return {error:"This is not the limit sheet: there is no Model Name column. Save it from Excel as CSV."};
   var head = lines[h].map(norm), at = function(name){ return head.indexOf(norm(name)); }, models = {}, err = null;
   var lost = DTM_SHEET.filter(function(c){ return at(c[0] + "-Lo") < 0 || at(c[0] + "-Hi") < 0; });
   if(lost.length) return {error:"Columns missing from the sheet: " + lost.map(function(c){ return c[0]; }).join(", ") + "."};
@@ -3528,7 +3528,7 @@ function loadDtmSheet(text){
   save();
   if(el("limStation")) el("limStation").value = "PCBA";
   renderLimits(true, names[0]);
-  notify("ok", "DTM-1 limits loaded", names.length + " models: " + names.join(", "));
+  notify("ok", "Limits loaded", names.length + " models: " + names.join(", "));
   return r;
 }
 function pickDtmSheet(input){
@@ -3855,7 +3855,9 @@ function averageSamples(n, since){
   return {
     at: now(), samples: pool.length,
     raw: pool[pool.length - 1].raw,
-    machineStatus: pool[pool.length - 1].status || null,
+    // The DTM-1 only measures: it sends PASS even with nothing connected, so its
+    // own result is never used. The limits entered in this app decide.
+    machineStatus: anCfg().mode === "dtm1" ? null : pool[pool.length - 1].status || null,
     measurements: codes.map(function(k){
       return {code:k, value:Number((sums[k] / counts[k]).toFixed(4)), unit:units[k] || ""};
     })
@@ -4586,8 +4588,8 @@ function renderLimits(rebuild, pick){
   var model = st === "PCBA" ? (dtmKey(part) ? part : dtmModel(part)) : null;
   el("limTable").innerHTML = part
     ? (!model ? '' : '<div style="color:var(--info);font-size:14px;margin-bottom:10px">' + (model === part
-        ? 'From the DTM-1 sheet. Used for every ' + part + ' driver. To change a limit, change it in the DTM-1 and load the new sheet here.'
-        : 'Not used: this part code is judged by the DTM-1 limits for ' + model + '. Choose ' + model + ' above to see them.') + '</div>')
+        ? 'From your limit sheet. Used for every ' + part + ' driver. To change a limit, change it in the sheet and load it again.'
+        : 'Not used: this part code is judged by the limits for ' + model + '. Choose ' + model + ' above to see them.') + '</div>')
       + '<table style="width:100%;border-collapse:collapse;font-size:14px">'
       + '<thead><tr>' + ["Parameter","Unit","Min","Max",""].map(function(h){ return "<th>" + h + "</th>"; }).join("")
       + '</tr></thead><tbody>' + rowsHtml + '</tbody></table>'
@@ -4620,7 +4622,7 @@ function limitVerdictLine(){
   var fromInstrument = c.verdictSource === "instrument";
   return '<div style="margin-top:12px;padding:11px 14px;border-radius:5px;background:'
     + (ok ? "var(--okd)" : "var(--badd)") + ';color:' + (ok ? "var(--ok)" : "var(--bad)") + ';font-size:16px">'
-    + '<b>' + (fromInstrument ? "Tester says: " : "Limits" + (c.model ? " (DTM-1 " + c.model + ")" : "") + ": ") + c.limitVerdict + '</b>'
+    + '<b>' + (fromInstrument ? "Tester says: " : "Limits" + (c.model ? " (" + c.model + ")" : "") + ": ") + c.limitVerdict + '</b>'
     + (fromInstrument ? ''
        : ok ? ' — all ' + c.checked + ' checked parameters in range'
             : ' — out of range: ' + c.failing.join(", "))
@@ -4716,7 +4718,7 @@ function renderAnalyser(){
                   + m.value + (m.unit ? ' <span style="font-size:13px;color:var(--dim)">' + m.unit + '</span>' : '')
                   + '</div>' + range + '</div>'; });
   } else if(A.live){
-    body = (A.machineStatus
+    body = (A.machineStatus && c.mode !== "dtm1"
       ? '<div style="margin-bottom:10px"><span style="padding:4px 12px;border-radius:4px;font-weight:600;font-size:14px;background:'
         + (A.machineStatus === "PASS" ? "var(--okd)" : "var(--badd)") + ';color:'
         + (A.machineStatus === "PASS" ? "var(--ok)" : "var(--bad)") + '">Machine says ' + A.machineStatus + '</span></div>'
@@ -5425,18 +5427,18 @@ function reportSheets(units){
   });
   codes.sort(measOrder);
   var pcba = stageSheet("STAGE 2 - PCBA TESTING",
-    ["Board ID","Part Code","Model","Operator Verdict","Limit Verdict","Machine Verdict","Agree",
+    ["Board ID","Part Code","Model","Operator Verdict","Limit Verdict","Agree",
      "Out of Limits","Tested At","Operator","Fail Code","Retests"]
       .concat(codes.map(function(c){ return measHead(c, mUnits[c]); }))
       .concat(["Samples Averaged","Analyser Raw"]),
-    [22,15,9,15,13,15,8,20,21,12,18,9].concat(codes.map(function(){ return 12; })).concat([15,40]),
+    [22,15,9,15,13,8,20,21,12,18,9].concat(codes.map(function(){ return 12; })).concat([15,40]),
     U.filter(function(u){ return u.stage1; }),
     function(u){
       var by = {}; (u.stage1.measurements || []).forEach(function(m){ by[m.code] = m.value; });
-      var lv = u.stage1.limitVerdict || "", mv = u.stage1.machineStatus || "", ref = lv || mv;
+      var lv = u.stage1.limitVerdict || "";
       return [L(u.board), C(variantOf(u)), C(modelOf(variantOf(u))),
-        verdictCell(u.stage1.verdict), C(lv), C(mv),
-        C(ref ? (ref === u.stage1.verdict ? "yes" : "NO") : ""),
+        verdictCell(u.stage1.verdict), C(lv),
+        C(lv ? (lv === u.stage1.verdict ? "yes" : "NO") : ""),
         C(u.stage1.outOfLimits || ""), D(u.stage1.at), C(u.stage1.operator),
         C(u.stage1.failCode || ""), C(u.retests || 0)]
         .concat(codes.map(function(c){ return C(by[c] === undefined ? "" : by[c]); }))
