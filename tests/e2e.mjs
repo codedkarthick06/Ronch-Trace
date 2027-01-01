@@ -99,12 +99,31 @@ try {
     for (let i = 0; i < 40 && !(await Q.evaluate(() => !!A.captured)); i++) { await Q.evaluate((v) => feedAnalyser(`#AA<+243.4>BB<0.0767>CC<+18.03>DD<0.9639>EE<+49.96>FF<+${v}>GG<+0.4266>HH<+15.55>II<+86.22>KK<1.5967>LL<+18.17>$P`), vdc); await Q.waitForTimeout(50); } };
   for (const n of [901, 902, 903, 904]) await scan(P.MI, B(n)); await quiet(P.MI);
   await Q.evaluate(() => { A.connected = true; anCfg().settle = 0.6; setLimit("DA17GG326", "PCBA", "VAC", 220, 250); setLimit("DA17GG326", "PCBA", "VDC", 34, 40); });
-  await feed(901, 36.46); await Q.keyboard.press("Enter"); assert.deepEqual(await V(901), ["PASS", "PASS", "PASS", 11]);
-  await feed(902, 12.5); await Q.keyboard.press("Enter"); assert.deepEqual(await V(902), ["PASS", "FAIL", "PASS", 11]);
-  await feed(903, 36.46); await Q.keyboard.press("Space"); await Q.keyboard.press("1"); assert.deepEqual(await V(903), ["FAIL", "PASS", "PASS", 11]);
-  await feed(904, 12.5); await Q.keyboard.press("Space"); await Q.keyboard.press("1"); assert.deepEqual(await V(904), ["FAIL", "FAIL", "PASS", 11]);
+  await feed(901, 36.46); await Q.keyboard.press("Enter"); assert.deepEqual(await V(901), ["PASS", "PASS", "PASS", 12]);
+  await feed(902, 12.5); await Q.keyboard.press("Enter"); assert.deepEqual(await V(902), ["PASS", "FAIL", "PASS", 12]);
+  await feed(903, 36.46); await Q.keyboard.press("Space"); await Q.keyboard.press("1"); assert.deepEqual(await V(903), ["FAIL", "PASS", "PASS", 12]);
+  await feed(904, 12.5); await Q.keyboard.press("Space"); await Q.keyboard.press("1"); assert.deepEqual(await V(904), ["FAIL", "FAIL", "PASS", 12]);
   await adm.evaluate(() => TraceCloud.fresh(0, 5000)); await adm.waitForFunction((b) => db.units[b] && db.units[b].stage1, B(904));
   step("PCBA keys: Enter = operator pass, Space = operator fail; app verdict stored beside it");
+
+  // The DTM-1's own limit sheet, loaded as a file by one PC and used by another.
+  const cols = ["AC-Volt", "AC-Amps", "AC-Watt", "AC-PF", "AC-Freq", "AC-VA", "AC-THDV", "AC-THDA", "DC-V", "DC-A", "DC-W", "DC-Eff"];
+  const sheet = (...rows) => ["Hardware Location,Model Name," + cols.map((c) => c + "-Lo," + c + "-Hi").join(","), ...rows, "", "01-02-2026,10:00:00,75W,,,PASS,238.8,0,0,0,50.01,0,5,0,0,0,0,0,"].join("\r\n");
+  const row75 = "1,75W 700mA,,,0.01,0.4,,,0.95,,,,,20,,,,,30,36,,,,,,";
+  const load = async (t, want) => { await adm.evaluate(() => { el("limitsPanel").classList.remove("hide"); }); await adm.setInputFiles("#limSheet", { name: "s.csv", mimeType: "text/csv", buffer: Buffer.from(t) }); await adm.waitForFunction(want); };
+  await adm.evaluate(() => { window.said = ""; const n = notify; notify = (a, b, c) => { window.said = b + " | " + c; return n(a, b, c); }; });
+  await load(sheet(row75, "2,35W 700mA,,,,,30,40,,,,,,,,,,,,,,,,,,"), () => db.limits["35W 700mA"]); await quiet(adm);
+  assert.deepEqual(await adm.evaluate(() => [db.limits["75W 700mA"].PCBA, dtmModel("DA17GG326"), dtmModel("DB17GG511C"), dtmModel("DA17DG314"), dtmModel("DA17GC326"), !!(limitsFor("DA17GG326", "FINAL"))]),
+    [{ IAC: { lo: 0.01, hi: 0.4 }, PF: { lo: 0.95, hi: null }, VA: { lo: null, hi: 20 }, VDC: { lo: 30, hi: 36 } }, "75W 700mA", "75W 700mA", "35W 700mA", null, false]);
+  await load(sheet("1,75W 700mA,9,1" + ",".repeat(22)), () => /not loaded.*AC-Volt/.test(window.said)); await load("a,b", () => /not loaded.*Model Name/.test(window.said));
+  assert.equal(await adm.evaluate(() => Object.keys(db.limits).filter(dtmKey).length), 2);
+  await load(sheet(row75), () => !db.limits["35W 700mA"]); await quiet(adm);
+  assert.deepEqual((await db.q(`select id from docs where col='limits' and not deleted and id like '%mA' order by 1`)).map((x) => x.id), ["75W 700mA"]);
+  await Q.evaluate(() => TraceCloud.fresh(0, 5000)); await Q.waitForFunction(() => db.limits["75W 700mA"] && !db.limits["35W 700mA"]);
+  await scan(P.MI, B(905)); await quiet(P.MI); await feed(905, 36.46); // inside the part code's own 34-40, outside the DTM-1's 30-36
+  assert.deepEqual(await Q.evaluate(() => [A.captured.limitVerdict, A.captured.model, A.captured.failing, A.captured.measurements.find((m) => m.code === "VA").value]), ["FAIL", "75W 700mA", ["VDC"], 18.6688]);
+  await Q.keyboard.press("Space"); await Q.keyboard.press("1"); assert.deepEqual(await V(905), ["FAIL", "FAIL", "PASS", 12]);
+  await adm.evaluate(() => TraceCloud.fresh(0, 5000)); await adm.waitForFunction((b) => db.units[b] && db.units[b].stage1, B(905)); step("the DTM-1 limit sheet is loaded as it is and judges every driver of that model at PCBA");
 
   const idle = { ...stats.api }; await new Promise((r) => setTimeout(r, 5000));
   step("calls in 5 s with 10 open screens idle: " + JSON.stringify(Object.entries(stats.api).map(([k, v]) => [k, v - (idle[k] || 0)]).filter((x) => x[1])));
