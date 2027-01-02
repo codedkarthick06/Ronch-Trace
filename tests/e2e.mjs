@@ -156,6 +156,27 @@ try {
   await test(Q, B(905), dtm(36.46), /FAIL · OUTPUT-VOLTAGE-HIGH/); assert.deepEqual(await Q.evaluate(() => [A.last.model, A.last.failing, A.last.machineStatus, A.last.measurements.find((m) => m.code === "VA").value]), ["75W 700mA", ["VDC"], null, 18.6688]);
   await quiet(Q); await adm.evaluate(() => TraceCloud.fresh(0, 5000)); await adm.waitForFunction((b) => db.units[b] && db.units[b].stage1, B(905)); step("the limit sheet is loaded as it is and judges every driver of that model");
 
+  // a simulated port: cable errors, a lost port, one that comes back and one that does not
+  await Q.evaluate(() => {
+    window.keep = { A: { ...A }, AUTO: { ...AUTO } }; A.connected = false; A.port = null; A.drops = A.glitches = 0; A.lostAt = 0;
+    window.FP = { opens: 0, gone: false, getInfo: () => ({ usbVendorId: 1, usbProductId: 2 }), setSignals: async () => {}, writable: null, readable: null,
+      async open(o) { if (this.gone) throw new Error("gone"); if (this.readable) throw new Error("already open"); this.opens++; this.buf = o.bufferSize; this.mk(); },
+      mk() { this.readable = new ReadableStream({ start: (c) => { this.c = c; } }); }, async close() { this.readable = null; },
+      send(t) { this.c.enqueue(new TextEncoder().encode(t)); }, glitch(m) { const c = this.c; this.mk(); c.error(new Error(m)); }, lose() { const c = this.c; this.readable = null; this.gone = true; c.error(new Error("The device has been lost.")); } };
+    Object.defineProperty(navigator, "serial", { configurable: true, value: { getPorts: async () => [FP], requestPort: async () => FP } });
+    return connectAnalyser(); });
+  const full = dtm(36.46);
+  await Q.evaluate((f) => { AUTO.loaded = true; AUTO.emptySeen = false; AUTO.sampleAt = Date.now() - 9000; FP.send("#AA<+2"); return new Promise((r) => setTimeout(r, 30)).then(() => { FP.glitch("Buffer overrun"); }); }, full);
+  await Q.waitForFunction(() => A.glitches === 1); await Q.waitForTimeout(150); await Q.evaluate((f) => FP.send(f), full); await Q.waitForFunction(() => A.lineCount === 1);
+  assert.deepEqual(await Q.evaluate(() => [A.connected, FP.opens, FP.buf, A.drops, AUTO.emptySeen]), [true, 1, 16384, 0, false]);
+  await Q.evaluate(() => FP.lose()); await Q.waitForFunction(() => !A.connected); assert.deepEqual(await Q.evaluate(() => { const s = station; station = STAGES.find((x) => x.key === "FINAL"); const a = autoJudges(); const l = A.lostAt; A.lostAt = Date.now() - 21000; const m = autoJudges(); A.lostAt = l; station = s; return [analyserReconnecting(), a, m]; }), [true, true, false]);
+  await Q.waitForTimeout(1800); assert.equal(await Q.evaluate(() => A.connected), false);
+  await Q.evaluate(() => { FP.gone = false; }); await Q.waitForFunction(() => A.connected && FP.opens === 2, null, { timeout: 5000 }); await Q.evaluate((f) => FP.send(f), full); await Q.waitForFunction(() => A.lineCount === 1);
+  assert.deepEqual(await Q.evaluate(() => [A.drops, AUTO.emptySeen]), [1, false]);
+  await Q.evaluate(() => disconnectAnalyser()); await Q.waitForTimeout(1800); assert.deepEqual(await Q.evaluate(() => [A.connected, FP.opens, analyserReconnecting()]), [false, 2, false]);
+  await Q.evaluate(() => connectAnalyser()); assert.deepEqual(await Q.evaluate(() => [A.connected, FP.opens]), [true, 3]); await Q.evaluate(() => disconnectAnalyser()); await Q.evaluate(() => { Object.assign(A, keep.A); Object.assign(AUTO, keep.AUTO); });
+  step("cable errors do not disconnect the tester, and a lost port comes back by itself");
+
   const idle = { ...stats.api }; await new Promise((r) => setTimeout(r, 5000));
   step("calls in 5 s with 10 open screens idle: " + JSON.stringify(Object.entries(stats.api).map(([k, v]) => [k, v - (idle[k] || 0)]).filter((x) => x[1])));
   await adm.evaluate(() => { el("delFrom").value = "2020-01-01"; el("delTo").value = "2099-01-01"; delRun(); }); await quiet(adm);
