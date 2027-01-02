@@ -1505,7 +1505,7 @@ function hhmm(iso){ return iso ? new Date(iso).toLocaleTimeString([], {hour:"2-d
 /* Stamped at build time. The station PCs keep this page open all day, so the
    app asks the server now and then whether a newer build has been published
    rather than relying on anyone remembering to reload after a deploy. */
-var BUILD_ID = "2027-01-02-0900";
+var BUILD_ID = "2027-01-02-1500";
 var UPDATE_SEEN = false, UPDATE_CHECKED = 0;
 
 function checkForUpdate(){
@@ -1936,7 +1936,7 @@ function scanPCBA(c){
 var AUTO = {board:null, phase:"", forced:false, tries:0, emptySeen:false, loaded:false, sampleAt:0};
 function autoJudges(){
   if(!station || (station.key === "FINAL" && ftOn())) return false;
-  return station.key === "PCBA" || (station.key === "FINAL" && (A.connected || !!(pending && AUTO.board === pending.board)));
+  return station.key === "PCBA" || (station.key === "FINAL" && (A.connected || analyserReconnecting() || !!(pending && AUTO.board === pending.board)));
 }
 /* What is still missing before a driver can be judged; "" when nothing is.
    Limits on one side only would pass a driver whose other side is dead. */
@@ -1952,6 +1952,7 @@ function limitsGap(part, st){
 function autoBegin(){
   var b = pending.board, name = pending.enclosure || b, part = classify(b).partCode, gap = limitsGap(part, station.key);
   if(gap) return reject("Test limits missing", prettyPart(part) + ": " + gap + " Add this model to the limit sheet and load it under Limits.");
+  if(analyserReconnecting()) return reject("Reconnecting to the tester", "Wait until the analyser says Streaming, then scan " + name + " again.");
   if(!A.connected) return reject("Analyser not connected", "Click Connect analyser at the bottom of this screen, then scan " + name + " again.");
   A.captured = null; A.capturing = false; A.last = null; clearTimeout(A.captureTimer);
   AUTO.board = b; AUTO.phase = "wait"; AUTO.forced = false; AUTO.tries = 0;
@@ -3354,31 +3355,45 @@ function setAn(key, val){
 function analyserSupported(){ return typeof navigator !== "undefined" && !!navigator.serial; }
 function analyserActive(){ return station && ANALYSER_STATIONS.indexOf(station.key) >= 0; }
 
+/* Opens A.port. The receive buffer is far above the browser's 255 bytes, which
+   the DTM-1 fills in a quarter of a second while the page is busy. */
+async function openAnalyserPort(){
+  var port = A.port;
+  if(port.readable || port.writable){ try{ await port.close(); }catch(e){} }
+  await port.open({baudRate:anCfg().baud, dataBits:8, stopBits:1, parity:"none", bufferSize:16384});
+  /* Windows drivers raise DTR and RTS when a desktop program opens a port;
+     Web Serial does not, and an instrument that watches those lines to
+     decide whether a host is listening will stay silent without them. */
+  try{ await port.setSignals({dataTerminalReady:true, requestToSend:true}); }
+  catch(e){ /* not every port exposes the control lines */ }
+  clearTimeout(A.retryTimer);
+  A.connected = true; A.error = ""; A.keepReading = true; A.lostAt = 0; A.partial = "";
+  A.raw = []; A.samples = []; A.lineCount = 0;
+  readAnalyserLoop(port);
+}
 async function connectAnalyser(){
   if(!analyserSupported())
     return notify("wait","Not supported here","Web Serial needs Chrome or Edge on a desktop computer.");
+  if(A.opening) return;
+  A.opening = true;
   try{
-    A.port = await navigator.serial.requestPort();
-    await A.port.open({baudRate:anCfg().baud, dataBits:8, stopBits:1, parity:"none"});
-    /* Windows drivers raise DTR and RTS when a desktop program opens a port;
-       Web Serial does not, and an instrument that watches those lines to
-       decide whether a host is listening will stay silent without them. */
-    try{ await A.port.setSignals({dataTerminalReady:true, requestToSend:true}); }
-    catch(e){ /* not every port exposes the control lines */ }
-    A.connected = true; A.error = ""; A.keepReading = true;
-    A.raw = []; A.samples = []; A.lineCount = 0;
-    readAnalyserLoop();
+    var old = A.port, port = await navigator.serial.requestPort();
+    clearTimeout(A.retryTimer); A.lostAt = 0;
+    if(old && old !== port){ try{ await old.close(); }catch(e){} }
+    A.port = port;
+    await openAnalyserPort();
     notify("ok","Analyser connected", anCfg().baud + " baud · waiting for data");
   }catch(err){
     A.connected = false;
     A.error = String(err && err.message ? err.message : err);
     if(!/No port selected/i.test(A.error)) notify("wait","Could not connect", A.error);
   }
+  A.opening = false;
   renderAnalyser(); focusScan();
 }
 
 async function disconnectAnalyser(){
-  A.keepReading = false;
+  A.keepReading = false; A.lostAt = 0; clearTimeout(A.retryTimer);
   try{ if(A.reader){ await A.reader.cancel(); A.reader.releaseLock(); } }catch(e){}
   try{ if(A.port) await A.port.close(); }catch(e){}
   A.port = null; A.reader = null; A.connected = false; A.live = null;
@@ -3386,23 +3401,63 @@ async function disconnectAnalyser(){
   renderAnalyser(); focusScan();
 }
 
-async function readAnalyserLoop(){
-  try{
-    while(A.keepReading && A.port && A.port.readable){
-      A.reader = A.port.readable.getReader();
+/* A noisy byte or a full buffer ends one read but leaves the port open, so
+   reading simply starts again. Only a port that is gone counts as lost. */
+async function readAnalyserLoop(port){
+  var why = "";
+  while(A.keepReading && A.port === port && port.readable){
+    try{
+      var reader = A.reader = port.readable.getReader();
       try{
         while(true){
-          var r = await A.reader.read();
-          if(r.done) break;
-          feedAnalyser(new TextDecoder().decode(r.value));
+          var got = await reader.read();
+          if(got.done) break;
+          feedAnalyser(new TextDecoder().decode(got.value));
         }
-      } finally { try{ A.reader.releaseLock(); }catch(e){} }
+      } finally { try{ reader.releaseLock(); }catch(e){} }
+    }catch(err){
+      why = String(err && err.message ? err.message : err);
+      A.glitches = (A.glitches || 0) + 1; A.lastGlitch = why;
+      analyserGap();
     }
-  }catch(err){
-    A.error = String(err && err.message ? err.message : err);
-    A.connected = false;
-    renderAnalyser();
+    await new Promise(function(ok){ setTimeout(ok, 50); });
   }
+  if(A.keepReading && A.port === port) analyserLost(why);
+}
+/* Bytes were missed. The half frame is dropped, and the silence must not be
+   taken for an empty tester: the previous driver may still be connected. */
+function analyserGap(){ A.partial = ""; AUTO.sampleAt = 0; }
+var RECONNECT_GRACE = 20000;
+function analyserReconnecting(){ return !!A.lostAt && !A.connected && Date.now() - A.lostAt < RECONNECT_GRACE; }
+function analyserLost(why){
+  analyserGap();
+  A.connected = false; A.lostAt = Date.now(); A.drops = (A.drops || 0) + 1;
+  A.error = why || "The port was closed.";
+  if(A.capturing && autoJudges()) noResult("the tester connection was lost.");
+  renderAnalyser();
+  retryAnalyser();
+}
+function retryAnalyser(){
+  clearTimeout(A.retryTimer);
+  if(!A.lostAt || A.connected) return;
+  A.retryTimer = setTimeout(function(){ reopenAnalyser().then(retryAnalyser); }, 1500);
+}
+async function reopenAnalyser(){
+  if(!A.lostAt || A.connected || A.opening) return;
+  A.opening = true;
+  try{
+    var ports = await navigator.serial.getPorts(), same = function(x){
+      var i = x.getInfo ? x.getInfo() : {}, j = A.port && A.port.getInfo ? A.port.getInfo() : {};
+      return i.usbVendorId === j.usbVendorId && i.usbProductId === j.usbProductId; };
+    var port = ports.indexOf(A.port) >= 0 ? A.port : ports.filter(same)[0];
+    if(port && A.lostAt){
+      A.port = port;
+      await openAnalyserPort();
+      notify("ok","Analyser reconnected","The tester is sending again.");
+    }
+  }catch(err){ A.connected = false; }
+  A.opening = false;
+  renderAnalyser();
 }
 
 function feedAnalyser(chunk){
@@ -4000,22 +4055,17 @@ function averageSamples(n, since){
 }
 
 async function tryAutoReconnect(){
-  if(!analyserSupported() || A.connected) return;
+  if(!analyserSupported() || A.connected || A.opening || A.lostAt) return;
+  A.opening = true;
   try{
     var ports = await navigator.serial.getPorts();
-    if(!ports.length) return;
-    A.port = ports[0];
-    await A.port.open({baudRate:anCfg().baud, dataBits:8, stopBits:1, parity:"none"});
-    /* Windows drivers raise DTR and RTS when a desktop program opens a port;
-       Web Serial does not, and an instrument that watches those lines to
-       decide whether a host is listening will stay silent without them. */
-    try{ await A.port.setSignals({dataTerminalReady:true, requestToSend:true}); }
-    catch(e){ /* not every port exposes the control lines */ }
-    A.connected = true; A.error = ""; A.keepReading = true;
-    A.raw = []; A.samples = []; A.lineCount = 0;
-    readAnalyserLoop();
-    renderAnalyser();
+    if(ports.length){
+      A.port = ports[0];
+      await openAnalyserPort();
+    }
   }catch(err){ A.connected = false; }
+  A.opening = false;
+  renderAnalyser();
 }
 
 /* The limits decide; the matching button blinks so the operator just confirms. */
@@ -4779,6 +4829,7 @@ function limitVerdictLine(c){
     + (autoJudges() ? "Recorded automatically" : "Enter records " + c.limitVerdict) + '</span></div>';
 }
 
+function esc0(x){ return String(x).replace(/&/g,"&amp;").replace(/</g,"&lt;"); }
 /* ---- panel ---- */
 function renderAnalyser(){
   var panel = el("analyserPanel"), setup = el("analyserSetup");
@@ -4801,9 +4852,11 @@ function renderAnalyser(){
   var fresh = A.connected && A.lastLineAt && (Date.now() - A.lastLineAt < 3000);
   var dot = A.connected ? (fresh ? "var(--ok)" : "var(--wait)") : "var(--faint)";
   var state = !analyserSupported() ? "Not supported in this browser"
+            : analyserReconnecting() ? "Reconnecting…"
             : !A.connected ? "Not connected"
             : fresh ? ("Streaming · " + A.lineCount + " lines")
             : "Connected · no data yet";
+  if(A.drops || A.glitches) state += " · " + (A.drops || 0) + " lost, " + (A.glitches || 0) + " cable errors" + (A.lastGlitch ? " (" + esc0(A.lastGlitch) + ")" : "");
 
   var head = '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">'
     + '<span><span class="an-dot" style="background:' + dot + '"></span>Power analyser</span>'
